@@ -214,7 +214,14 @@
                 <HyperlinkButton Content="查看全部版本" HorizontalAlignment="Right" VerticalAlignment="Center"
                                  Click="ViewVersions_Click" FontSize="12"/>
             </Grid>
-            <StackPanel x:Name="RecentList" Margin="0,0,0,0"/>
+            <StackPanel x:Name="RecentList" Margin="0,0,0,0">
+                <StackPanel.ChildrenTransitions>
+                    <TransitionCollection>
+                        <EntranceThemeTransition FromVerticalOffset="12" IsStaggeringEnabled="False"/>
+                        <RepositionThemeTransition/>
+                    </TransitionCollection>
+                </StackPanel.ChildrenTransitions>
+            </StackPanel>
 
             <Border x:Name="EmptyRecentCard" Style="{StaticResource CardStyle}" Padding="20,18" Margin="0,4,0,0"
                     Visibility="Collapsed">

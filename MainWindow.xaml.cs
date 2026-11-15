@@ -5,6 +5,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using MicLauncher.Models;
 using MicLauncher.Services;
 using MicLauncher.Views;
@@ -279,6 +280,17 @@ public sealed partial class MainWindow : Window, IDialogService
         TaskCancelButton.IsEnabled = true;
         TaskCancelButton.Visibility = cancelable ? Visibility.Visible : Visibility.Collapsed;
         TaskCard.Visibility = Visibility.Visible;
+        TaskCard.Opacity = 0;
+        TaskCardTransform.Y = 14;
+        var entrance = (Storyboard)RootGrid.Resources["TaskCardInStoryboard"];
+        entrance.Stop();
+        if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+            entrance.Begin();
+        else
+        {
+            TaskCard.Opacity = 1;
+            TaskCardTransform.Y = 0;
+        }
 
         var handle = new TaskProgressHandle(_taskCancellation.Token, UpdateTaskProgress, CompleteTask, HideTaskCard);
         _activeTask = handle;

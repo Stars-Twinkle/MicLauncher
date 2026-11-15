@@ -179,7 +179,7 @@
                     </Grid.ColumnDefinitions>
                     <Image Source="ms-appx:///Assets/logo.png" Width="44" Height="44" VerticalAlignment="Top"/>
                     <StackPanel Grid.Column="1" Spacing="4">
-                        <TextBlock Text="MicLauncher 1.0.0" FontWeight="SemiBold"/>
+                        <TextBlock Text="MicLauncher 1.0.1" FontWeight="SemiBold"/>
                         <TextBlock Text="WinUI 3 原生 Windows 11 风格的 Minecraft 启动器。支持 Microsoft 正版登录、Mojang 版本下载、资源补全、Fabric 与离线账户。"
                                    Style="{StaticResource SettingDescriptionStyle}" MaxWidth="600"/>
                         <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,3,0,0">
@@ -190,7 +190,7 @@
                     </StackPanel>
                     <Border Grid.Column="2" Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                             CornerRadius="8" Padding="8,3" VerticalAlignment="Top">
-                        <TextBlock Text="BUILD 1.0.0" FontSize="9"
+                        <TextBlock Text="BUILD 1.0.1" FontSize="9"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                     </Border>
                 </Grid>
