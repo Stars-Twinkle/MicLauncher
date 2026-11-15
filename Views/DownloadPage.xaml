@@ -226,21 +226,6 @@
                             <Button x:Name="InstallButton" Style="{StaticResource AccentButtonStyle}"
                                     HorizontalAlignment="Stretch" Content="下载并安装" Click="Install_Click"
                                     IsEnabled="False"/>
-                            <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Spacing="6">
-                                <Grid>
-                                    <TextBlock x:Name="ProgressStage" Text="准备下载…" FontSize="11"
-                                               FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="ProgressPercent" Text="0%" FontSize="11"
-                                               HorizontalAlignment="Right"/>
-                                </Grid>
-                                <ProgressBar x:Name="InstallProgressBar" Minimum="0" Maximum="100" Value="0" Height="4"/>
-                                <Grid>
-                                    <TextBlock x:Name="ProgressDetail" Text="正在连接…" Style="{StaticResource MutedTextStyle}"
-                                               TextTrimming="CharacterEllipsis" MaxWidth="220"/>
-                                    <HyperlinkButton x:Name="CancelInstallButton" Content="取消" FontSize="10.5"
-                                                     HorizontalAlignment="Right" Click="CancelInstall_Click"/>
-                                </Grid>
-                            </StackPanel>
                         </StackPanel>
                     </Border>
                 </Grid>

@@ -32,7 +32,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private bool _filtering;
     private bool _installing;
     private CancellationTokenSource? _detailCts;
-    private CancellationTokenSource? _installCts;
     private List<FabricLoaderVersion> _loaders = new();
     private FabricLoaderVersion? _selectedLoader;
     private string _loaderGame = "";
@@ -384,27 +383,20 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
 
         _installing = true;
-        _installCts = new CancellationTokenSource();
-        var ct = _installCts.Token;
-        SetBusy(true);
         InstallButton.Visibility = Visibility.Collapsed;
-        ProgressPanel.Visibility = Visibility.Visible;
-        InstallProgressBar.Value = 0;
-        ProgressStage.Text = _fabricMode ? "准备安装 Fabric…" : "准备下载游戏…";
-        ProgressPercent.Text = "0%";
-        ProgressDetail.Text = "正在连接服务器…";
+        var title = _fabricMode ? $"正在安装 Fabric · {_selected.Id}" : $"正在下载 {_selected.Id}";
+        var task = _shell.ShowTaskProgress(title, cancelable: true, "正在准备下载…");
+        var ct = task.Token;
 
         var progress = new Progress<InstallProgress>(p =>
         {
             var percent = Math.Clamp((int)Math.Round(p.Fraction * 100), 0, 100);
-            InstallProgressBar.Value = percent;
-            ProgressPercent.Text = percent + "%";
-            ProgressStage.Text = p.Stage;
             var size = p.BytesTotal > 0 ? $"{FormatBytes(p.BytesDone)} / {FormatBytes(p.BytesTotal)}" : "";
             var speed = p.BytesPerSecond > 0 ? $"  ·  {FormatBytes((long)p.BytesPerSecond)}/s" : "";
-            ProgressDetail.Text = string.IsNullOrWhiteSpace(p.Detail)
+            var detail = string.IsNullOrWhiteSpace(p.Detail)
                 ? size + speed
                 : p.Detail + "   " + size + speed;
+            task.Report(p.Stage, percent, detail);
         });
 
         try
@@ -415,6 +407,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                     progress, ct);
                 _state.Settings.SelectedVersionId = installed.Id;
                 await _state.RefreshVersionsAsync();
+                task.Complete("Fabric 安装完成", $"{_selected.Id} · Fabric {_selectedLoader.Version}");
                 _shell.Toast("Fabric 安装完成", $"{_selected.Id} · Fabric {_selectedLoader.Version}", ToastKind.Success);
             }
             else
@@ -422,53 +415,34 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 await _state.Versions.InstallVanillaAsync(_selected, progress, ct);
                 _state.Settings.SelectedVersionId = _selected.Id;
                 await _state.RefreshVersionsAsync();
+                task.Complete("安装完成", $"{_selected.Id} 已准备就绪，可以启动游戏。");
                 _shell.Toast("安装完成", $"{_selected.Id} 已准备就绪，可以启动游戏。", ToastKind.Success);
             }
 
-            InstallProgressBar.Value = 100;
-            ProgressPercent.Text = "100%";
-            ProgressStage.Text = "安装完成";
-            await Task.Delay(500);
             ApplyFilter();
         }
         catch (OperationCanceledException)
         {
+            task.Hide();
             _shell.Toast("下载已取消", "已下载的完整文件会被保留，下次可继续。", ToastKind.Info);
         }
         catch (Exception ex) when (ct.IsCancellationRequested)
         {
             Log.Info($"下载取消：{ex.GetType().Name}");
+            task.Hide();
             _shell.Toast("下载已取消", "已下载的完整文件会被保留，下次可继续。", ToastKind.Info);
         }
         catch (Exception ex)
         {
             Log.Error("安装游戏失败", ex);
+            task.Hide();
             await _shell.ShowMessageAsync("安装失败", ex.Message);
         }
         finally
         {
             _installing = false;
-            _installCts?.Dispose();
-            _installCts = null;
-            ProgressPanel.Visibility = Visibility.Collapsed;
             InstallButton.Visibility = Visibility.Visible;
-            SetBusy(false);
             UpdateInstallButton();
         }
-    }
-
-    private void CancelInstall_Click(object sender, RoutedEventArgs e)
-    {
-        try { _installCts?.Cancel(); } catch { }
-    }
-
-    private void SetBusy(bool busy)
-    {
-        ModeSelector.IsEnabled = !busy;
-        VersionList.IsEnabled = !busy;
-        RefreshButton.IsEnabled = !busy;
-        SearchBox.IsEnabled = !busy;
-        FilterCombo.IsEnabled = !busy && !_fabricMode;
-        LoaderCombo.IsEnabled = !busy;
     }
 }

@@ -91,7 +91,7 @@ public sealed class LaunchService
         var safeCommand = SanitizeCommandLine(string.Join(" ", all.Select(QuoteForLog)), account);
         Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
         await File.WriteAllTextAsync(logPath,
-            $"MicLauncher 1.0.1\r\n启动时间：{DateTime.Now:yyyy-MM-dd HH:mm:ss}\r\n" +
+            $"MicLauncher 1.0.2\r\n启动时间：{DateTime.Now:yyyy-MM-dd HH:mm:ss}\r\n" +
             $"Java：{java.Path}\r\n账户：{account.Name} ({account.KindName})\r\n" +
             $"版本：{resolved.Id}\r\n命令：{safeCommand}\r\n\r\n", Encoding.UTF8, ct).ConfigureAwait(false);
 
@@ -214,7 +214,7 @@ public sealed class LaunchService
             ["classpath_separator"] = ";",
             ["library_directory"] = _versions.LibrariesPath,
             ["launcher_name"] = "MicLauncher",
-            ["launcher_version"] = "1.0.1",
+            ["launcher_version"] = "1.0.2",
             ["resolution_width"] = "854",
             ["resolution_height"] = "480",
             ["quickPlayPath"] = "",
@@ -241,7 +241,7 @@ public sealed class LaunchService
         args.Insert(1, $"-Xms{Math.Min(1024, Math.Max(512, _config.Settings.MemoryMb / 4))}M");
         args.Add($"-Djava.library.path={nativesDir}");
         args.Add("-Dminecraft.launcher.brand=MicLauncher");
-        args.Add("-Dminecraft.launcher.version=1.0.1");
+        args.Add("-Dminecraft.launcher.version=1.0.2");
         args.Add("-Dlog4j2.formatMsgNoLookups=true");
         args.Add($"-Dminecraft.launcher.assets={version.AssetsId}");
 

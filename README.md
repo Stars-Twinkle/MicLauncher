@@ -20,6 +20,7 @@
   - 并发下载、断点续传式跳过已完整文件、失败重试、可取消
   - 支持 BMCLAPI 镜像下载源
   - 支持 Fabric Loader 安装（自动补全基础原版）
+  - 版本下载在右下角非模态任务卡中显示，可切换到其他页面，可取消
   - 只有客户端 JAR 就绪且未处于安装中的版本才进入启动列表
 - **启动**
   - 解析版本继承链（Fabric profile → 原版）
@@ -34,7 +35,7 @@
   - **自动跟随 Windows 浅色/深色模式**，包括 Mica、标题栏按钮、卡片、对话框与文字
   - 首次启动由用户选择游戏目录
   - 原生 ContentDialog / InfoBar / Flyout / 文件选择器
-  - Java 安装、启动前补全与游戏启动使用右下角非模态进度卡，下载时仍可切换页面
+  - Java 安装、版本下载、启动前补全与游戏启动使用右下角非模态进度卡，下载时仍可切换页面
   - 取消任务只显示中性的“已取消”，不会弹出安装失败错误
 - **便携配置**
   - 优先把 `config.json`、日志、皮肤缓存与自动下载的 Java 放在程序目录的 `data/` 下
@@ -44,7 +45,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/Stars-Twinkle/MicLauncher/releases) 下载 `MicLauncher-Setup-1.0.1-x64.exe`。
+从 [GitHub Releases](https://github.com/Stars-Twinkle/MicLauncher/releases) 下载 `MicLauncher-Setup-1.0.2-x64.exe`。
 
 安装程序使用 Inno Setup 制作，安装到 `Program Files\MicLauncher`，启动安装时会请求管理员权限（UAC）。程序本身以普通用户运行，配置与日志写入 `%LOCALAPPDATA%\MicLauncher`。便携版 `MicLauncher-win-x64.zip` 仍然提供，解压即用。
 

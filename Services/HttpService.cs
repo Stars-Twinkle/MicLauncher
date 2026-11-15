@@ -46,7 +46,7 @@ public static class HttpService
             Timeout = TimeSpan.FromMinutes(8)
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "MicLauncher/1.0.1 (Windows; +https://github.com/Stars-Twinkle/MicLauncher)");
+            "MicLauncher/1.0.2 (Windows; +https://github.com/Stars-Twinkle/MicLauncher)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         return client;
     }
