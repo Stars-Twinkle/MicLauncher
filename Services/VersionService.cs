@@ -1,0 +1,904 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using MicLauncher.Models;
+
+namespace MicLauncher.Services;
+
+public sealed class InstallProgress
+{
+    public string Stage { get; init; } = "";
+    public string Detail { get; init; } = "";
+    public double Fraction { get; init; }
+    public long BytesDone { get; init; }
+    public long BytesTotal { get; init; }
+    public double BytesPerSecond { get; init; }
+}
+
+public sealed class ResolvedVersion
+{
+    public string Id { get; set; } = "";
+    public string Type { get; set; } = "release";
+    public string MainClass { get; set; } = "";
+    public string JarId { get; set; } = "";
+    public string ClientJar { get; set; } = "";
+    public string VersionDirectory { get; set; } = "";
+    public string AssetsId { get; set; } = "legacy";
+    public AssetIndexInfo? AssetIndex { get; set; }
+    public int JavaMajor { get; set; } = 8;
+    public List<Library> Libraries { get; set; } = new();
+    public List<VersionArgument> GameArguments { get; set; } = new();
+    public List<VersionArgument> JvmArguments { get; set; } = new();
+    public string? MinecraftArguments { get; set; }
+    public LoggingClient? Logging { get; set; }
+    public string? LoggingPath { get; set; }
+    public string? InheritsFrom { get; set; }
+    public DateTime ReleaseTime { get; set; }
+}
+
+public static class RuleEvaluator
+{
+    public static bool IsAllowed(IEnumerable<Rule>? rules)
+    {
+        if (rules is null) return true;
+        var list = rules.ToList();
+        if (list.Count == 0) return true;
+        var allowed = false;
+        foreach (var rule in list)
+        {
+            if (!Matches(rule)) continue;
+            allowed = string.Equals(rule.Action, "allow", StringComparison.OrdinalIgnoreCase);
+        }
+        return allowed;
+    }
+
+    private static bool Matches(Rule rule)
+    {
+        if (rule.Os is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(rule.Os.Name) &&
+                !rule.Os.Name.Equals("windows", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrWhiteSpace(rule.Os.Arch))
+            {
+                var arch = rule.Os.Arch;
+                var is64 = Environment.Is64BitOperatingSystem;
+                if (arch.EndsWith("64", StringComparison.OrdinalIgnoreCase) && !is64) return false;
+                if (arch.EndsWith("86", StringComparison.OrdinalIgnoreCase) && is64) return false;
+            }
+            if (!string.IsNullOrWhiteSpace(rule.Os.Version))
+            {
+                try
+                {
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(Environment.OSVersion.VersionString, rule.Os.Version))
+                        return false;
+                }
+                catch { }
+            }
+        }
+
+        if (rule.Features is not null)
+        {
+            foreach (var feature in rule.Features)
+            {
+                // Launch-time features such as demo mode or custom resolution are not enabled.
+                if (feature.Value) return false;
+            }
+        }
+
+        return true;
+    }
+}
+
+public sealed class VersionService
+{
+    private readonly ConfigService _config;
+    private readonly Dictionary<string, (VersionManifest Manifest, DateTime Fetched)> _manifests = new();
+    private readonly object _manifestGate = new();
+
+    public VersionService(ConfigService config)
+    {
+        _config = config;
+    }
+
+    public string MinecraftDirectory => _config.Settings.GameDirectory;
+    private string VersionsDirectory => Path.Combine(MinecraftDirectory, "versions");
+    private string LibrariesDirectory => Path.Combine(MinecraftDirectory, "libraries");
+    private string AssetsDirectory => Path.Combine(MinecraftDirectory, "assets");
+    private bool UseMirror => _config.Settings.DownloadSource == "BMCLAPI";
+
+    public async Task<VersionManifest> GetManifestAsync(bool force = false, CancellationToken ct = default)
+    {
+        var source = _config.Settings.DownloadSource;
+        lock (_manifestGate)
+        {
+            if (!force && _manifests.TryGetValue(source, out var cached) &&
+                DateTime.UtcNow - cached.Fetched < TimeSpan.FromMinutes(20))
+                return cached.Manifest;
+        }
+
+        var urls = source == "BMCLAPI"
+            ? new[]
+            {
+                "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json",
+                "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+            }
+            : new[] { "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" };
+
+        Exception? last = null;
+        foreach (var url in urls)
+        {
+            try
+            {
+                var manifest = await HttpService.GetJsonAsync<VersionManifest>(url, ct).ConfigureAwait(false);
+                if (manifest.Versions.Count == 0) throw new InvalidOperationException("版本清单为空。");
+                lock (_manifestGate) _manifests[source] = (manifest, DateTime.UtcNow);
+                return manifest;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                last = ex;
+                Log.Warn($"获取版本清单失败：{url}", ex);
+            }
+        }
+
+        throw new InvalidOperationException("无法获取 Minecraft 版本清单，请检查网络或切换下载源。", last);
+    }
+
+    public async Task<VersionSummary> FindSummaryAsync(string id, CancellationToken ct = default)
+    {
+        var manifest = await GetManifestAsync(false, ct).ConfigureAwait(false);
+        return manifest.Versions.FirstOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase))
+               ?? throw new InvalidOperationException($"版本清单中找不到 {id}。");
+    }
+
+    public async Task<List<FabricLoaderInfo>> GetFabricLoadersAsync(string gameVersion, CancellationToken ct = default)
+    {
+        var url = $"https://meta.fabricmc.net/v2/versions/loader/{Uri.EscapeDataString(gameVersion)}";
+        var list = await HttpService.GetJsonAsync<List<FabricLoaderInfo>>(url, ct).ConfigureAwait(false);
+        return list.Where(x => x.Loader is not null).ToList();
+    }
+
+    public async Task<VersionDetail> GetVersionDetailAsync(VersionSummary summary, CancellationToken ct = default)
+    {
+        var detail = await HttpService.GetJsonAsync<VersionDetail>(summary.Url, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(detail.Id)) detail.Id = summary.Id;
+        return detail;
+    }
+
+    public async Task InstallVanillaAsync(VersionSummary summary, IProgress<InstallProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        var id = summary.Id;
+        var versionDir = Path.Combine(VersionsDirectory, id);
+        var jsonPath = Path.Combine(versionDir, id + ".json");
+        Directory.CreateDirectory(versionDir);
+        MarkInstalling(versionDir);
+        Log.Info($"开始安装原版 {id}（来源：{_config.Settings.DownloadSource}）");
+
+        var reporter = new ProgressReporter(progress);
+        reporter.Report("准备安装", "正在获取版本元数据…", 0.01, 0, 0);
+
+        var rawJson = await HttpService.GetRawAsync(summary.Url, null, ct).ConfigureAwait(false);
+        var detail = JsonSerializer.Deserialize<VersionDetail>(rawJson)
+                     ?? throw new InvalidOperationException("版本 JSON 格式无效。");
+        await File.WriteAllTextAsync(jsonPath, rawJson, Encoding.UTF8, ct).ConfigureAwait(false);
+        reporter.Report("版本信息", "已写入版本清单", 0.04, 0, 0);
+
+        long totalClient = detail.Downloads?.Client?.Size ?? 0;
+        long totalLibraries = detail.Libraries.Where(x => RuleEvaluator.IsAllowed(x.Rules))
+            .Sum(x => x.Downloads?.Artifact?.Size ?? 0);
+        reporter.SetEstimatedBytes(totalClient + totalLibraries);
+
+        // Client jar
+        if (detail.Downloads?.Client is { } client && !string.IsNullOrWhiteSpace(client.Url))
+        {
+            var clientPath = Path.Combine(versionDir, id + ".jar");
+            await DownloadFilesAsync(new List<DownloadTask>
+            {
+                new(client.Url, clientPath, client.Size, client.Sha1, "客户端")
+            }, "下载客户端", 0.05, 0.20, reporter, ct).ConfigureAwait(false);
+        }
+
+        // Libraries (including native classifiers)
+        var libTasks = new List<DownloadTask>();
+        foreach (var library in detail.Libraries.Where(x => RuleEvaluator.IsAllowed(x.Rules)))
+        {
+            var artifact = library.Downloads?.Artifact;
+            var path = artifact?.Path ?? library.MavenPath;
+            if (!string.IsNullOrWhiteSpace(artifact?.Url))
+            {
+                libTasks.Add(new DownloadTask(artifact.Url, Path.Combine(LibrariesDirectory, path.Replace('/', '\\')),
+                    artifact.Size, artifact.Sha1, "运行库"));
+            }
+            else if (!string.IsNullOrWhiteSpace(library.Url))
+            {
+                var url = library.Url.TrimEnd('/') + "/" + path;
+                libTasks.Add(new DownloadTask(url, Path.Combine(LibrariesDirectory, path.Replace('/', '\\')), 0, "",
+                    "运行库"));
+            }
+
+            if (library.Natives is not null && library.Natives.TryGetValue("windows", out var classifier))
+            {
+                classifier = classifier.Replace("${arch}", Environment.Is64BitOperatingSystem ? "64" : "32");
+                var native = library.Downloads?.Classifiers != null &&
+                             library.Downloads.Classifiers.TryGetValue(classifier, out var info)
+                    ? info
+                    : null;
+                if (native is not null && !string.IsNullOrWhiteSpace(native.Url))
+                {
+                    var nativePath = native.Path ?? MavenPathWithClassifier(library.Name, classifier);
+                    libTasks.Add(new DownloadTask(native.Url,
+                        Path.Combine(LibrariesDirectory, nativePath.Replace('/', '\\')), native.Size, native.Sha1,
+                        "本地库"));
+                }
+                else if (string.IsNullOrWhiteSpace(library.Url) ||
+                         library.Url.Contains("libraries.minecraft.net", StringComparison.OrdinalIgnoreCase))
+                {
+                    var nativePath = MavenPathWithClassifier(library.Name, classifier);
+                    var baseUrl = UseMirror
+                        ? "https://bmclapi2.bangbang93.com/maven/"
+                        : "https://libraries.minecraft.net/";
+                    libTasks.Add(new DownloadTask(baseUrl + nativePath,
+                        Path.Combine(LibrariesDirectory, nativePath.Replace('/', '\\')), 0, "", "本地库"));
+                }
+            }
+        }
+
+        await DownloadFilesAsync(libTasks, "下载运行库", 0.20, 0.38, reporter, ct).ConfigureAwait(false);
+
+        // Asset index + objects
+        if (detail.AssetIndex is { } index && !string.IsNullOrWhiteSpace(index.Url))
+        {
+            var indexPath = Path.Combine(AssetsDirectory, "indexes", index.Id + ".json");
+            await DownloadFilesAsync(new List<DownloadTask>
+            {
+                new(index.Url, indexPath, index.Size, index.Sha1, "资源索引")
+            }, "获取资源索引", 0.38, 0.41, reporter, ct).ConfigureAwait(false);
+
+            var assetJson = await File.ReadAllTextAsync(indexPath, ct).ConfigureAwait(false);
+            var assetIndex = JsonSerializer.Deserialize<AssetIndex>(assetJson) ??
+                             throw new InvalidOperationException("资源索引格式无效。");
+            var assetTasks = new List<DownloadTask>(assetIndex.Objects.Count);
+            foreach (var obj in assetIndex.Objects.Values)
+            {
+                if (string.IsNullOrWhiteSpace(obj.Hash)) continue;
+                var sub = obj.Hash[..2];
+                var root = UseMirror
+                    ? "https://bmclapi2.bangbang93.com/assets/"
+                    : "https://resources.download.minecraft.net/";
+                assetTasks.Add(new DownloadTask($"{root}{sub}/{obj.Hash}",
+                    Path.Combine(AssetsDirectory, "objects", sub, obj.Hash), obj.Size, obj.Hash, "资源文件"));
+            }
+
+            reporter.SetEstimatedBytes(totalClient + totalLibraries + assetTasks.Sum(x => x.Size));
+            await DownloadFilesAsync(assetTasks, "下载游戏资源", 0.41, 0.97, reporter, ct,
+                verifyHash: false).ConfigureAwait(false);
+        }
+
+        // Logging configuration
+        if (detail.Logging?.Client?.File is { } logFile && !string.IsNullOrWhiteSpace(logFile.Url))
+        {
+            var logPath = Path.Combine(versionDir, logFile.Id);
+            await DownloadFilesAsync(new List<DownloadTask>
+            {
+                new(logFile.Url, logPath, logFile.Size, logFile.Sha1, "日志配置")
+            }, "下载日志配置", 0.97, 1.0, reporter, ct).ConfigureAwait(false);
+        }
+
+        MarkComplete(versionDir);
+        reporter.Report("安装完成", $"{id} 已准备就绪", 1.0, reporter.BytesDone, reporter.BytesTotal);
+        Log.Info($"原版 {id} 安装完成。");
+    }
+
+    public async Task<InstalledVersion> InstallFabricAsync(string gameVersion, string? loaderVersion,
+        IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
+    {
+        var reporter = new ProgressReporter(progress);
+        reporter.Report("准备 Fabric", "正在获取加载器版本…", 0.01, 0, 0);
+        var loaders = await GetFabricLoadersAsync(gameVersion, ct).ConfigureAwait(false);
+        var loader = loaderVersion is not null
+            ? loaders.FirstOrDefault(x => x.Loader!.Version == loaderVersion)
+            : loaders.FirstOrDefault(x => x.Loader!.Stable) ?? loaders.FirstOrDefault();
+        if (loader is null) throw new InvalidOperationException($"没有找到可用于 {gameVersion} 的 Fabric 加载器。");
+
+        var summary = await FindSummaryAsync(gameVersion, ct).ConfigureAwait(false);
+        var vanillaDir = Path.Combine(VersionsDirectory, gameVersion);
+        if (!File.Exists(Path.Combine(vanillaDir, gameVersion + ".json")))
+        {
+            await InstallVanillaAsync(summary, new Progress<InstallProgress>(p =>
+            {
+                reporter.Report("安装原版 " + gameVersion, p.Detail, p.Fraction * 0.78, p.BytesDone, p.BytesTotal);
+            }), ct).ConfigureAwait(false);
+        }
+
+        reporter.Report("获取 Fabric 配置", "正在请求加载器档案…", 0.79, 0, 0);
+        var url = $"https://meta.fabricmc.net/v2/versions/loader/{Uri.EscapeDataString(gameVersion)}/" +
+                  $"{Uri.EscapeDataString(loader.Loader!.Version)}/profile/json";
+        var profileJson = await HttpService.GetRawAsync(url, null, ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(profileJson);
+        var profileId = doc.RootElement.TryGetProperty("id", out var idEl)
+            ? idEl.GetString()
+            : $"fabric-loader-{loader.Loader.Version}-{gameVersion}";
+        profileId ??= $"fabric-loader-{loader.Loader.Version}-{gameVersion}";
+        var detail = JsonSerializer.Deserialize<VersionDetail>(profileJson)
+                     ?? throw new InvalidOperationException("Fabric 返回了无效的版本档案。");
+
+        var versionDir = Path.Combine(VersionsDirectory, profileId);
+        Directory.CreateDirectory(versionDir);
+        MarkInstalling(versionDir);
+        await File.WriteAllTextAsync(Path.Combine(versionDir, profileId + ".json"), profileJson, Encoding.UTF8, ct)
+            .ConfigureAwait(false);
+
+        var tasks = new List<DownloadTask>();
+        foreach (var library in detail.Libraries.Where(x => RuleEvaluator.IsAllowed(x.Rules)))
+        {
+            var artifact = library.Downloads?.Artifact;
+            var path = artifact?.Path ?? library.MavenPath;
+            var baseUrl = library.Url;
+            if (string.IsNullOrWhiteSpace(baseUrl) && artifact is not null) baseUrl = artifact.Url;
+            if (string.IsNullOrWhiteSpace(baseUrl)) baseUrl = "https://maven.fabricmc.net/";
+            if (artifact?.Url is { Length: > 0 } direct)
+                tasks.Add(new DownloadTask(direct, Path.Combine(LibrariesDirectory, path.Replace('/', '\\')),
+                    artifact.Size, artifact.Sha1, "Fabric 运行库"));
+            else
+                tasks.Add(new DownloadTask(baseUrl.TrimEnd('/') + "/" + path,
+                    Path.Combine(LibrariesDirectory, path.Replace('/', '\\')), artifact?.Size ?? 0,
+                    artifact?.Sha1 ?? "", "Fabric 运行库"));
+        }
+
+        reporter.SetEstimatedBytes(tasks.Sum(x => x.Size));
+        await DownloadFilesAsync(tasks, "下载 Fabric 运行库", 0.80, 0.99, reporter, ct).ConfigureAwait(false);
+        MarkComplete(versionDir);
+        reporter.Report("安装完成", $"Fabric {loader.Loader.Version} 已安装", 1.0, reporter.BytesDone, reporter.BytesTotal);
+        Log.Info($"Fabric {loader.Loader.Version} / {gameVersion} 安装完成。");
+        return (await ScanInstalledAsync(ct).ConfigureAwait(false)).FirstOrDefault(x => x.Id == profileId)
+               ?? new InstalledVersion
+               {
+                   Id = profileId, DisplayName = profileId, Loader = "Fabric", InheritsFrom = gameVersion,
+                   VersionJson = Path.Combine(versionDir, profileId + ".json")
+               };
+    }
+
+    /// <summary>
+    /// PCL-style pre-launch completion: verify client, libraries and every asset object,
+    /// downloading only what is missing before the game starts.
+    /// </summary>
+    public async Task EnsureFilesAsync(InstalledVersion version, IProgress<InstallProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        var reporter = new ProgressReporter(progress);
+        reporter.Report("检查游戏文件", "正在解析版本…", 0.01, 0, 0);
+        var resolved = await ResolveAsync(version.Id, ct).ConfigureAwait(false);
+
+        try
+        {
+            if (!File.Exists(resolved.ClientJar))
+            {
+                var baseSummary = await FindSummaryAsync(resolved.JarId, ct).ConfigureAwait(false);
+                var baseDetail = await GetVersionDetailAsync(baseSummary, ct).ConfigureAwait(false);
+                if (baseDetail.Downloads?.Client is not { } client || string.IsNullOrWhiteSpace(client.Url))
+                    throw new InvalidOperationException("版本缺少客户端下载信息，无法补全。");
+                await DownloadFilesAsync(new List<DownloadTask>
+                {
+                    new(client.Url, resolved.ClientJar, client.Size, client.Sha1, "客户端")
+                }, "补全客户端", 0.02, 0.12, reporter, ct).ConfigureAwait(false);
+            }
+
+            var libraryTasks = new List<DownloadTask>();
+            foreach (var library in resolved.Libraries.Where(x => RuleEvaluator.IsAllowed(x.Rules)))
+            {
+                var artifact = library.Downloads?.Artifact;
+                var path = artifact?.Path ?? library.MavenPath;
+                var destination = Path.Combine(LibrariesDirectory, path.Replace('/', '\\'));
+                if (!File.Exists(destination))
+                {
+                    var url = artifact?.Url;
+                    if (string.IsNullOrWhiteSpace(url))
+                    {
+                        var baseUrl = library.Url?.TrimEnd('/');
+                        if (string.IsNullOrWhiteSpace(baseUrl))
+                            baseUrl = UseMirror
+                                ? "https://bmclapi2.bangbang93.com/maven"
+                                : "https://libraries.minecraft.net";
+                        url = baseUrl + "/" + path;
+                    }
+                    libraryTasks.Add(new DownloadTask(url, destination, artifact?.Size ?? 0,
+                        artifact?.Sha1 ?? "", "运行库"));
+                }
+
+                if (library.Natives is not null && library.Natives.TryGetValue("windows", out var classifier))
+                {
+                    classifier = classifier.Replace("${arch}", Environment.Is64BitOperatingSystem ? "64" : "32");
+                    var native = library.Downloads?.Classifiers != null &&
+                                 library.Downloads.Classifiers.TryGetValue(classifier, out var nativeInfo)
+                        ? nativeInfo
+                        : null;
+                    var nativePath = native?.Path ?? MavenPathWithClassifier(library.Name, classifier);
+                    var nativeDest = Path.Combine(LibrariesDirectory, nativePath.Replace('/', '\\'));
+                    if (!File.Exists(nativeDest))
+                    {
+                        var nativeUrl = native?.Url;
+                        if (string.IsNullOrWhiteSpace(nativeUrl))
+                        {
+                            var baseUrl = UseMirror
+                                ? "https://bmclapi2.bangbang93.com/maven"
+                                : "https://libraries.minecraft.net";
+                            nativeUrl = baseUrl + "/" + nativePath;
+                        }
+                        libraryTasks.Add(new DownloadTask(nativeUrl, nativeDest, native?.Size ?? 0,
+                            native?.Sha1 ?? "", "本地库"));
+                    }
+                }
+            }
+
+            reporter.SetEstimatedBytes(libraryTasks.Sum(x => x.Size));
+            await DownloadFilesAsync(libraryTasks, "检查运行库", 0.12, 0.44, reporter, ct).ConfigureAwait(false);
+
+            if (resolved.AssetIndex is { } index && !string.IsNullOrWhiteSpace(index.Id))
+            {
+                var indexPath = Path.Combine(AssetsDirectory, "indexes", index.Id + ".json");
+                if (!File.Exists(indexPath))
+                {
+                    if (string.IsNullOrWhiteSpace(index.Url))
+                        throw new InvalidOperationException("缺少资源索引下载地址，无法补全资源。");
+                    await DownloadFilesAsync(new List<DownloadTask>
+                    {
+                        new(index.Url, indexPath, index.Size, index.Sha1, "资源索引")
+                    }, "补全资源索引", 0.44, 0.5, reporter, ct).ConfigureAwait(false);
+                }
+
+                if (File.Exists(indexPath))
+                {
+                    var assetIndex = JsonSerializer.Deserialize<AssetIndex>(
+                        await File.ReadAllTextAsync(indexPath, ct).ConfigureAwait(false));
+                    if (assetIndex is null) throw new InvalidOperationException("资源索引格式无效。");
+                    var assetTasks = new List<DownloadTask>(assetIndex.Objects.Count);
+                    foreach (var obj in assetIndex.Objects.Values)
+                    {
+                        if (string.IsNullOrWhiteSpace(obj.Hash)) continue;
+                        var sub = obj.Hash[..2];
+                        var root = UseMirror
+                            ? "https://bmclapi2.bangbang93.com/assets/"
+                            : "https://resources.download.minecraft.net/";
+                        var destination = Path.Combine(AssetsDirectory, "objects", sub, obj.Hash);
+                        if (!File.Exists(destination) || new FileInfo(destination).Length != obj.Size)
+                            assetTasks.Add(new DownloadTask($"{root}{sub}/{obj.Hash}", destination, obj.Size,
+                                obj.Hash, "资源文件"));
+                    }
+
+                    reporter.SetEstimatedBytes(assetTasks.Sum(x => x.Size));
+                    await DownloadFilesAsync(assetTasks, "检查游戏资源", 0.5, 0.98, reporter, ct,
+                        verifyHash: false).ConfigureAwait(false);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(resolved.LoggingPath) && !File.Exists(resolved.LoggingPath) &&
+                resolved.Logging?.File is { } logFile && !string.IsNullOrWhiteSpace(logFile.Url))
+            {
+                await DownloadFilesAsync(new List<DownloadTask>
+                {
+                    new(logFile.Url, resolved.LoggingPath, logFile.Size, logFile.Sha1, "日志配置")
+                }, "补全日志配置", 0.98, 1.0, reporter, ct).ConfigureAwait(false);
+            }
+
+            reporter.Report("检查完成", "游戏文件完整", 1.0, reporter.BytesDone, reporter.BytesTotal);
+        }
+        catch
+        {
+            throw;
+        }
+    }
+
+    public async Task<List<InstalledVersion>> ScanInstalledAsync(CancellationToken ct = default)
+    {
+        var result = new List<InstalledVersion>();
+        if (!Directory.Exists(VersionsDirectory)) return result;
+        foreach (var dir in Directory.GetDirectories(VersionsDirectory))
+        {
+            ct.ThrowIfCancellationRequested();
+            var folder = Path.GetFileName(dir);
+            var installingMarker = Path.Combine(dir, ".mic-installing");
+            var completeMarker = Path.Combine(dir, ".mic-complete");
+            if (File.Exists(installingMarker) && !File.Exists(completeMarker))
+            {
+                Log.Info($"跳过未完成的版本：{folder}");
+                continue;
+            }
+            var jsonPath = Path.Combine(dir, folder + ".json");
+            if (!File.Exists(jsonPath))
+            {
+                var any = Directory.GetFiles(dir, "*.json").FirstOrDefault();
+                if (any is null) continue;
+                jsonPath = any;
+            }
+
+            try
+            {
+                var json = await File.ReadAllTextAsync(jsonPath, ct).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                var id = GetString(root, "id") ?? folder;
+                var type = GetString(root, "type") ?? "release";
+                var inherits = GetString(root, "inheritsFrom") ?? "";
+                var mainClass = GetString(root, "mainClass") ?? "";
+                var loader = "原版";
+                if (id.StartsWith("fabric", StringComparison.OrdinalIgnoreCase) ||
+                    mainClass.Contains("fabric", StringComparison.OrdinalIgnoreCase) ||
+                    inherits.StartsWith("fabric", StringComparison.OrdinalIgnoreCase)) loader = "Fabric";
+                else if (id.StartsWith("quilt", StringComparison.OrdinalIgnoreCase) ||
+                         mainClass.Contains("quilt", StringComparison.OrdinalIgnoreCase)) loader = "Quilt";
+                else if (id.Contains("neoforge", StringComparison.OrdinalIgnoreCase) ||
+                         mainClass.Contains("neoforge", StringComparison.OrdinalIgnoreCase)) loader = "NeoForge";
+                else if (id.Contains("forge", StringComparison.OrdinalIgnoreCase) ||
+                         mainClass.Contains("forge", StringComparison.OrdinalIgnoreCase)) loader = "Forge";
+
+                DateTime? release = null;
+                if (root.TryGetProperty("releaseTime", out var rt) && rt.TryGetDateTime(out var dt)) release = dt;
+                var display = loader switch
+                {
+                    "Fabric" => $"Fabric · {inherits}",
+                    "Quilt" => $"Quilt · {inherits}",
+                    _ => id
+                };
+                var jarPath = Path.Combine(dir, folder + ".jar");
+                if (!File.Exists(jarPath) && !string.IsNullOrWhiteSpace(inherits))
+                    jarPath = Path.Combine(VersionsDirectory, inherits, inherits + ".jar");
+                if (!File.Exists(jarPath))
+                {
+                    Log.Info($"跳过缺少客户端 JAR 的版本：{folder}");
+                    continue;
+                }
+
+                result.Add(new InstalledVersion
+                {
+                    Id = folder,
+                    DisplayName = display,
+                    Type = type,
+                    Loader = loader,
+                    InheritsFrom = inherits,
+                    VersionJson = jsonPath,
+                    VersionJar = jarPath,
+                    ReleaseTime = release,
+                    SizeBytes = SafeDirectorySize(dir)
+                });
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"跳过无法读取的版本：{jsonPath}", ex);
+            }
+        }
+
+        var lastPlayed = _config.Settings.LastPlayed;
+        return result
+            .OrderByDescending(x => lastPlayed.TryGetValue(x.Id, out var t) ? t : x.ReleaseTime ?? DateTime.MinValue)
+            .ThenBy(x => x.DisplayName)
+            .ToList();
+    }
+
+    public async Task<ResolvedVersion> ResolveAsync(string versionId, CancellationToken ct = default)
+    {
+        var chain = new List<(VersionDetail Detail, string Folder, string JsonPath)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var current = versionId;
+        while (!string.IsNullOrWhiteSpace(current) && seen.Add(current))
+        {
+            var dir = Path.Combine(VersionsDirectory, current);
+            var jsonPath = Path.Combine(dir, current + ".json");
+            if (!File.Exists(jsonPath))
+            {
+                var candidate = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.json").FirstOrDefault() : null;
+                if (candidate is null) throw new FileNotFoundException($"找不到版本 {current} 的 JSON 文件。", jsonPath);
+                jsonPath = candidate;
+            }
+
+            var json = await File.ReadAllTextAsync(jsonPath, ct).ConfigureAwait(false);
+            var detail = JsonSerializer.Deserialize<VersionDetail>(json)
+                         ?? throw new InvalidOperationException($"版本 {current} 的 JSON 无法解析。");
+            chain.Add((detail, current, jsonPath));
+            current = detail.InheritsFrom ?? "";
+        }
+
+        if (chain.Count == 0) throw new InvalidOperationException("版本链为空。");
+        var top = chain[0];
+        var detailList = chain.Select(x => x.Detail).ToList();
+        var mergedLibraries = new List<Library>();
+        var libIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var detail in detailList.AsEnumerable().Reverse())
+        {
+            foreach (var lib in detail.Libraries)
+            {
+                if (libIndex.TryGetValue(lib.MergeKey, out var at)) mergedLibraries[at] = lib;
+                else
+                {
+                    libIndex[lib.MergeKey] = mergedLibraries.Count;
+                    mergedLibraries.Add(lib);
+                }
+            }
+        }
+
+        var gameArgs = new List<VersionArgument>();
+        var jvmArgs = new List<VersionArgument>();
+        foreach (var detail in detailList.AsEnumerable().Reverse())
+        {
+            if (detail.Arguments is null) continue;
+            gameArgs.AddRange(detail.Arguments.Game);
+            jvmArgs.AddRange(detail.Arguments.Jvm);
+        }
+
+        var primary = detailList[0];
+        var jarDetail = chain.FirstOrDefault(x => x.Detail.Downloads?.Client is not null);
+        var jarId = jarDetail.Detail?.Id ?? top.Detail.Id;
+        var assetDetail = chain.FirstOrDefault(x => x.Detail.AssetIndex is not null);
+        var logDetail = chain.FirstOrDefault(x => x.Detail.Logging?.Client is not null);
+        string? logPath = null;
+        if (logDetail.Detail?.Logging?.Client?.File is { } lf)
+            logPath = Path.Combine(VersionsDirectory, logDetail.Folder, lf.Id);
+
+        var javaMajor = detailList.Select(x => x.JavaVersion?.MajorVersion ?? 0).FirstOrDefault(x => x > 0);
+        if (javaMajor <= 0) javaMajor = 8;
+
+        var resolved = new ResolvedVersion
+        {
+            Id = top.Detail.Id,
+            Type = primary.Type,
+            MainClass = primary.MainClass,
+            JarId = jarId,
+            VersionDirectory = Path.Combine(VersionsDirectory, top.Folder),
+            ClientJar = Path.Combine(VersionsDirectory, jarId, jarId + ".jar"),
+            AssetIndex = assetDetail.Detail?.AssetIndex,
+            AssetsId = assetDetail.Detail?.AssetIndex?.Id ?? assetDetail.Detail?.Assets ?? "legacy",
+            JavaMajor = javaMajor,
+            Libraries = mergedLibraries,
+            GameArguments = gameArgs,
+            JvmArguments = jvmArgs,
+            MinecraftArguments = detailList.Select(x => x.MinecraftArguments).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
+            Logging = logDetail.Detail?.Logging?.Client,
+            LoggingPath = logPath,
+            InheritsFrom = primary.InheritsFrom,
+            ReleaseTime = primary.ReleaseTime
+        };
+
+        if (string.IsNullOrWhiteSpace(resolved.MainClass))
+            throw new InvalidOperationException($"版本 {versionId} 缺少 mainClass。");
+        if (string.IsNullOrWhiteSpace(resolved.JarId))
+            throw new InvalidOperationException($"版本 {versionId} 缺少客户端 JAR。");
+        return resolved;
+    }
+
+    public async Task DeleteVersionAsync(string versionId)
+    {
+        var dir = Path.Combine(VersionsDirectory, versionId);
+        if (Directory.Exists(dir))
+            await Task.Run(() => Directory.Delete(dir, true)).ConfigureAwait(false);
+        Log.Info($"已删除版本 {versionId}。");
+    }
+
+    public string VersionDirectory(string versionId) => Path.Combine(VersionsDirectory, versionId);
+    public string LibrariesPath => LibrariesDirectory;
+    public string AssetsPath => AssetsDirectory;
+
+    private sealed record DownloadTask(string Url, string Path, long Size, string Sha1, string Kind);
+
+    private async Task DownloadFilesAsync(List<DownloadTask> tasks, string stage, double from, double to,
+        ProgressReporter reporter, CancellationToken ct, bool verifyHash = true)
+    {
+        if (tasks.Count == 0) return;
+        tasks = tasks.GroupBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+        var total = tasks.Sum(x => Math.Max(0, x.Size));
+        reporter.SetEstimatedBytes(total);
+        long done = 0;
+        var initialDone = 0L;
+        foreach (var task in tasks)
+        {
+            try
+            {
+                if (File.Exists(task.Path) && (task.Size <= 0 || new FileInfo(task.Path).Length == task.Size))
+                {
+                    initialDone += Math.Max(0, task.Size);
+                }
+            }
+            catch { }
+        }
+
+        done = initialDone;
+        reporter.ReportStage(stage, tasks.Count, 0, done, total, from, to);
+        var outstanding = tasks.Where(x =>
+        {
+            try
+            {
+                return !(File.Exists(x.Path) && (x.Size <= 0 || new FileInfo(x.Path).Length == x.Size));
+            }
+            catch { return true; }
+        }).ToList();
+        if (outstanding.Count == 0)
+        {
+            reporter.ReportStage(stage, tasks.Count, tasks.Count, total, total, from, to);
+            return;
+        }
+
+        var concurrency = Math.Clamp(_config.Settings.DownloadThreads, 1, 32);
+        if (stage.Contains("运行库", StringComparison.Ordinal)) concurrency = Math.Min(concurrency, 8);
+        var semaphore = new SemaphoreSlim(concurrency);
+        var counter = 0;
+        var failed = new List<Exception>();
+        var jobs = outstanding.Select(async task =>
+        {
+            await semaphore.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                Exception? last = null;
+                var url = task.Url;
+                for (var attempt = 0; attempt < 4; attempt++)
+                {
+                    try
+                    {
+                        await HttpService.DownloadFileAsync(url, task.Path, n =>
+                        {
+                            var value = Interlocked.Add(ref done, n);
+                            reporter.ReportStage(stage, tasks.Count, Volatile.Read(ref counter), value, total, from, to);
+                        }, ct).ConfigureAwait(false);
+                        if (verifyHash && task.Size > 0)
+                        {
+                            var fi = new FileInfo(task.Path);
+                            if (fi.Length != task.Size) throw new IOException($"文件大小不符：{fi.Length} != {task.Size}");
+                        }
+
+                        Interlocked.Increment(ref counter);
+                        return;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        last = ex;
+                        if (attempt == 1)
+                        {
+                            var mirror = MirrorFallback(url);
+                            if (mirror is not null) url = mirror;
+                        }
+                        await Task.Delay(650 * (attempt + 1), ct).ConfigureAwait(false);
+                    }
+                }
+
+                throw new IOException($"下载失败：{Path.GetFileName(task.Path)}", last);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Cancellation is a normal user action, not a download failure.
+            }
+            catch (Exception ex)
+            {
+                if (!ct.IsCancellationRequested) lock (failed) failed.Add(ex);
+            }
+            finally
+            {
+                semaphore.Release();
+            }
+        }).ToList();
+
+        await Task.WhenAll(jobs).ConfigureAwait(false);
+        semaphore.Dispose();
+        ct.ThrowIfCancellationRequested();
+        if (failed.Count > 0)
+            throw new AggregateException("部分游戏文件下载失败，请检查网络后重试。", failed);
+        reporter.ReportStage(stage, tasks.Count, tasks.Count, total, total, from, to);
+    }
+
+    private static void MarkInstalling(string versionDir)
+    {
+        try { File.WriteAllText(Path.Combine(versionDir, ".mic-installing"), DateTime.UtcNow.ToString("O")); }
+        catch { }
+    }
+
+    private static void MarkComplete(string versionDir)
+    {
+        try
+        {
+            File.Delete(Path.Combine(versionDir, ".mic-installing"));
+            File.WriteAllText(Path.Combine(versionDir, ".mic-complete"), DateTime.UtcNow.ToString("O"));
+        }
+        catch { }
+    }
+
+    private static string? MirrorFallback(string url)
+    {
+        const string libraries = "https://libraries.minecraft.net/";
+        const string assets = "https://resources.download.minecraft.net/";
+        if (url.StartsWith(libraries, StringComparison.OrdinalIgnoreCase))
+            return "https://bmclapi2.bangbang93.com/maven/" + url[libraries.Length..];
+        if (url.StartsWith(assets, StringComparison.OrdinalIgnoreCase))
+            return "https://bmclapi2.bangbang93.com/assets/" + url[assets.Length..];
+        return null;
+    }
+
+    private static string MavenPathWithClassifier(string name, string classifier)
+    {
+        var parts = name.Split(':');
+        if (parts.Length < 3) return Library.NameToPath(name + ":" + classifier);
+        var group = parts[0].Replace('.', '/');
+        var artifact = parts[1];
+        var version = parts[2];
+        return $"{group}/{artifact}/{version}/{artifact}-{version}-{classifier}.jar";
+    }
+
+    private static string? GetString(JsonElement root, string name)
+        => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static long SafeDirectorySize(string dir)
+    {
+        try
+        {
+            return new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(x =>
+            {
+                try { return x.Length; } catch { return 0L; }
+            });
+        }
+        catch { return 0; }
+    }
+
+    private sealed class ProgressReporter
+    {
+        private readonly IProgress<InstallProgress>? _progress;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private DateTime _last = DateTime.MinValue;
+        private long _lastBytes;
+        private double _speed;
+        public long BytesDone { get; private set; }
+        public long BytesTotal { get; private set; }
+
+        public ProgressReporter(IProgress<InstallProgress>? progress) => _progress = progress;
+
+        public void SetEstimatedBytes(long total)
+        {
+            if (total > 0) BytesTotal = total;
+        }
+
+        public void Report(string stage, string detail, double fraction, long bytesDone, long bytesTotal)
+        {
+            BytesDone = bytesDone;
+            if (bytesTotal > 0) BytesTotal = bytesTotal;
+            var now = DateTime.UtcNow;
+            if ((now - _last).TotalMilliseconds < 80) return;
+            if (_speed <= 0 || (now - _last).TotalSeconds > 0.4)
+            {
+                var delta = bytesDone - _lastBytes;
+                var seconds = Math.Max(0.001, (now - _last).TotalSeconds);
+                _speed = _speed <= 0 ? delta / seconds : _speed * 0.7 + delta / seconds * 0.3;
+                _lastBytes = bytesDone;
+                _last = now;
+            }
+
+            _progress?.Report(new InstallProgress
+            {
+                Stage = stage,
+                Detail = detail,
+                Fraction = Math.Clamp(fraction, 0, 1),
+                BytesDone = bytesDone,
+                BytesTotal = bytesTotal,
+                BytesPerSecond = Math.Max(0, _speed)
+            });
+        }
+
+        public void ReportStage(string stage, int totalFiles, int doneFiles, long done, long total, double from, double to)
+        {
+            var stageFraction = total > 0 ? (double)done / total : totalFiles > 0 ? (double)doneFiles / totalFiles : 0;
+            var detail = totalFiles > 0 ? $"{Math.Min(doneFiles, totalFiles):N0} / {totalFiles:N0} 个文件" : "正在处理…";
+            Report(stage, detail, from + (to - from) * Math.Clamp(stageFraction, 0, 1), done, total);
+        }
+    }
+}
+
+public sealed class FabricLoaderInfo
+{
+    [System.Text.Json.Serialization.JsonPropertyName("loader")]
+    public FabricLoaderVersion? Loader { get; set; }
+}
+
+public sealed class FabricLoaderVersion
+{
+    [System.Text.Json.Serialization.JsonPropertyName("version")] public string Version { get; set; } = "";
+    [System.Text.Json.Serialization.JsonPropertyName("stable")] public bool Stable { get; set; }
+}

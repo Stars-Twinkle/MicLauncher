@@ -1,0 +1,9 @@
+bin/
+obj/
+data/
+artifacts/
+installer/Output/
+*.user
+*.suo
+.vs/
+launch-debug.txt

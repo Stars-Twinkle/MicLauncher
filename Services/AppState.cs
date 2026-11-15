@@ -1,0 +1,249 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using MicLauncher.Models;
+
+namespace MicLauncher.Services;
+
+public sealed class AppState : INotifyPropertyChanged
+{
+    public ConfigService Config { get; } = new();
+    public MicrosoftAuthService Auth { get; } = new();
+    public VersionService Versions { get; private set; } = null!;
+    public JavaService Java { get; } = new();
+    public LaunchService Launcher { get; private set; } = null!;
+    public SkinService Skins { get; } = new();
+
+    public AppSettings Settings => Config.Settings;
+    public ObservableCollection<Account> Accounts { get; } = new();
+    public ObservableCollection<InstalledVersion> InstalledVersions { get; } = new();
+
+    private Account? _selectedAccount;
+    public Account? SelectedAccount
+    {
+        get => _selectedAccount;
+        set
+        {
+            if (ReferenceEquals(_selectedAccount, value)) return;
+            _selectedAccount = value;
+            Settings.SelectedAccountId = value?.Id ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(AccountDisplayName));
+            OnPropertyChanged(nameof(AccountKindName));
+            OnPropertyChanged(nameof(HasAccount));
+            Config.Save();
+        }
+    }
+
+    private InstalledVersion? _selectedVersion;
+    public InstalledVersion? SelectedVersion
+    {
+        get => _selectedVersion;
+        set
+        {
+            if (ReferenceEquals(_selectedVersion, value)) return;
+            _selectedVersion = value;
+            Settings.SelectedVersionId = value?.Id ?? "";
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SelectedVersionName));
+            OnPropertyChanged(nameof(LaunchButtonText));
+            Config.Save();
+        }
+    }
+
+    private JavaInfo? _currentJava;
+    public JavaInfo? CurrentJava
+    {
+        get => _currentJava;
+        set
+        {
+            _currentJava = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(JavaStatus));
+            OnPropertyChanged(nameof(HasJava));
+        }
+    }
+
+    private bool _isBusy;
+    public bool IsBusy
+    {
+        get => _isBusy;
+        set { _isBusy = value; OnPropertyChanged(); }
+    }
+
+    private string _busyText = "";
+    public string BusyText
+    {
+        get => _busyText;
+        set { _busyText = value; OnPropertyChanged(); }
+    }
+
+    public bool HasAccount => SelectedAccount is not null;
+    public bool HasJava => CurrentJava is not null;
+    public string AccountDisplayName => SelectedAccount?.Name ?? "未登录";
+    public string AccountKindName => SelectedAccount?.KindName ?? "点击此处登录账户";
+    public string SelectedVersionName => SelectedVersion?.DisplayName ?? "尚未安装游戏";
+    public string LaunchButtonText => SelectedVersion is null ? "下载游戏" : "启动游戏";
+
+    public string JavaStatus => CurrentJava is null
+        ? "未检测到 Java"
+        : $"{CurrentJava.Display}";
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public event EventHandler? AccountsChanged;
+    public event EventHandler? VersionsChanged;
+
+    public async Task InitializeAsync()
+    {
+        Config.Load();
+        Versions = new VersionService(Config);
+        Launcher = new LaunchService(Config, Versions, Java, Auth);
+
+        Accounts.Clear();
+        foreach (var account in Settings.Accounts)
+            Accounts.Add(account);
+
+        SelectedAccount = Accounts.FirstOrDefault(x => x.Id == Settings.SelectedAccountId)
+                          ?? Accounts.FirstOrDefault();
+
+        await Task.WhenAll(RefreshVersionsAsync(), ScanJavaAsync(), LoadAvatarsAsync()).ConfigureAwait(true);
+    }
+
+    public async Task LoadAvatarsAsync()
+    {
+        foreach (var account in Accounts.ToList())
+        {
+            try { await Skins.LoadAvatarAsync(account).ConfigureAwait(true); }
+            catch (Exception ex) { Log.Warn("头像加载失败", ex); }
+        }
+    }
+
+    public async Task RefreshVersionsAsync()
+    {
+        try
+        {
+            var versions = await Versions.ScanInstalledAsync().ConfigureAwait(true);
+            InstalledVersions.Clear();
+            foreach (var version in versions) InstalledVersions.Add(version);
+            var wanted = InstalledVersions.FirstOrDefault(x => x.Id == Settings.SelectedVersionId);
+            SelectedVersion = wanted ?? InstalledVersions.FirstOrDefault();
+            VersionsChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("扫描已安装版本失败", ex);
+        }
+    }
+
+    public async Task ScanJavaAsync()
+    {
+        try
+        {
+            var list = await Java.ScanAsync(Settings.JavaPath, Settings.GameDirectory).ConfigureAwait(true);
+            CurrentJava = list.OrderByDescending(x => x.Major).FirstOrDefault();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("扫描 Java 失败", ex);
+            CurrentJava = null;
+        }
+    }
+
+    public Account AddOrUpdateMicrosoftAccount(MicrosoftAuthResult result)
+    {
+        var existing = Accounts.FirstOrDefault(x =>
+            x.Kind == AccountKind.Microsoft && x.Uuid.Equals(result.Uuid, StringComparison.OrdinalIgnoreCase));
+        if (existing is null)
+        {
+            existing = new Account { Id = Guid.NewGuid().ToString("N"), Kind = AccountKind.Microsoft };
+            Accounts.Add(existing);
+        }
+
+        existing.Name = result.Name;
+        existing.Uuid = result.Uuid;
+        existing.SkinUrl = result.SkinUrl;
+        existing.ExpiresAt = result.ExpiresAt;
+        existing.ClientId = result.ClientId;
+        existing.ProtectedAccessToken = SecretProtector.Protect(result.AccessToken);
+        existing.ProtectedRefreshToken = SecretProtector.Protect(result.RefreshToken);
+        existing.LastError = null;
+        SelectedAccount = existing;
+        SyncAccountsToSettings();
+        Config.Save();
+        AccountsChanged?.Invoke(this, EventArgs.Empty);
+        _ = LoadAvatarSafeAsync(existing);
+        return existing;
+    }
+
+    public Account AddOfflineAccount(string name)
+    {
+        name = name.Trim();
+        if (name.Length < 3 || name.Length > 16)
+            throw new InvalidOperationException("玩家名称长度需要在 3 到 16 个字符之间。");
+        if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[A-Za-z0-9_]+$"))
+            throw new InvalidOperationException("玩家名称只能包含英文字母、数字与下划线。");
+        if (Accounts.Any(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)
+                              && x.Kind == AccountKind.Offline))
+            throw new InvalidOperationException("已经存在同名的离线账户。");
+
+        var uuid = OfflineUuid(name);
+        var account = new Account
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Kind = AccountKind.Offline,
+            Name = name,
+            Uuid = uuid,
+            LastError = null
+        };
+        Accounts.Add(account);
+        SelectedAccount = account;
+        SyncAccountsToSettings();
+        Config.Save();
+        AccountsChanged?.Invoke(this, EventArgs.Empty);
+        _ = LoadAvatarSafeAsync(account);
+        return account;
+    }
+
+    public void RemoveAccount(Account account)
+    {
+        Accounts.Remove(account);
+        if (ReferenceEquals(SelectedAccount, account))
+            SelectedAccount = Accounts.FirstOrDefault();
+        SyncAccountsToSettings();
+        Config.Save();
+        AccountsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SyncAccountsToSettings()
+    {
+        Settings.Accounts = Accounts.ToList();
+        Settings.SelectedAccountId = SelectedAccount?.Id ?? "";
+    }
+
+    public void MarkPlayed(InstalledVersion version)
+    {
+        Settings.LastPlayed[version.Id] = DateTime.UtcNow;
+        SelectedVersion = version;
+        Config.Save();
+    }
+
+    private async Task LoadAvatarSafeAsync(Account account)
+    {
+        try { await Skins.LoadAvatarAsync(account).ConfigureAwait(true); }
+        catch { }
+    }
+
+    private static string OfflineUuid(string name)
+    {
+        var bytes = MD5.HashData(Encoding.UTF8.GetBytes("OfflinePlayer:" + name));
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x30);
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}

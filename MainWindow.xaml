@@ -1,0 +1,162 @@
+<Window x:Class="MicLauncher.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MicLauncher">
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Custom title bar; native caption buttons are drawn by Windows. -->
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Background="Transparent" Padding="16,0,152,0">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="10">
+                <Image Source="ms-appx:///Assets/logo.png" Width="20" Height="20"/>
+                <TextBlock Text="MicLauncher" FontSize="12" FontWeight="SemiBold"
+                           VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="7"
+                        Padding="6,2" VerticalAlignment="Center">
+                    <TextBlock Text="1.0" FontSize="9" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                </Border>
+            </StackPanel>
+        </Grid>
+
+        <NavigationView x:Name="NavView" Grid.Row="1"
+                        PaneDisplayMode="Left" IsPaneOpen="True" OpenPaneLength="286" CompactPaneLength="48"
+                        IsPaneToggleButtonVisible="False" IsBackButtonVisible="Collapsed"
+                        IsSettingsVisible="False" AlwaysShowHeader="False"
+                        SelectionChanged="NavView_SelectionChanged"
+                        Background="Transparent" IsTitleBarAutoPaddingEnabled="False">
+            <NavigationView.PaneHeader>
+                <StackPanel Spacing="10" Margin="8,8,8,12">
+                    <Button x:Name="AccountCardButton" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch" Padding="10,8"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                            CornerRadius="8" Click="AccountCard_Click">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="42"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <PersonPicture x:Name="PaneAvatar" Width="40" Height="40" DisplayName="未登录"/>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock x:Name="PaneAccountName" Text="未登录" FontSize="13"
+                                           FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock x:Name="PaneAccountKind" Text="点击此处登录账户" FontSize="11"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="10"
+                                      Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                      VerticalAlignment="Center"/>
+                        </Grid>
+                    </Button>
+                    <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索页面或版本"
+                                    QueryIcon="Find" TextChanged="SearchBox_TextChanged"
+                                    QuerySubmitted="SearchBox_QuerySubmitted" FontSize="12">
+                        <AutoSuggestBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding}" Padding="4,6"/>
+                            </DataTemplate>
+                        </AutoSuggestBox.ItemTemplate>
+                    </AutoSuggestBox>
+                </StackPanel>
+            </NavigationView.PaneHeader>
+
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="主页" Tag="home">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE80F;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="版本管理" Tag="versions">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE7B8;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="下载游戏" Tag="download">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE896;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="账户" Tag="accounts">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE77B;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="设置" Tag="settings">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <NavigationView.PaneFooter>
+                <StackPanel Spacing="5" Margin="8,4,8,10">
+                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="10,7"
+                            Background="Transparent" BorderThickness="0" Click="OpenLogs_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <FontIcon Glyph="&#xE9D9;" FontSize="14"
+                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="运行日志" FontSize="12"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock Text="MicLauncher 1.0.0" FontSize="10"
+                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" Margin="10,2,0,0"/>
+                </StackPanel>
+            </NavigationView.PaneFooter>
+
+            <Frame x:Name="ContentFrame" IsNavigationStackEnabled="False" Background="Transparent"/>
+        </NavigationView>
+
+        <!-- Non-modal download/launch task card. The rest of the launcher stays usable. -->
+        <Border x:Name="TaskCard" Grid.RowSpan="2" Width="390" HorizontalAlignment="Right"
+                VerticalAlignment="Bottom" Margin="0,0,22,84" Padding="16,13"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="10" Visibility="Collapsed" Canvas.ZIndex="30">
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="9">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE896;" FontSize="14"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TaskTitle" Grid.Column="1" Text="下载任务" FontSize="13"
+                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    <Button x:Name="TaskCloseButton" Grid.Column="2" Width="28" Height="28" Padding="0"
+                            Background="Transparent" BorderThickness="0" Click="TaskClose_Click"
+                            ToolTipService.ToolTip="关闭任务">
+                        <FontIcon Glyph="&#xE711;" FontSize="10"/>
+                    </Button>
+                </Grid>
+                <TextBlock x:Name="TaskStatus" Grid.Row="1" Text="准备中…" FontSize="11"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                <ProgressBar x:Name="TaskProgress" Grid.Row="2" Minimum="0" Maximum="100" Height="4" Value="0"/>
+                <Grid Grid.Row="3" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="TaskDetail" FontSize="10" TextTrimming="CharacterEllipsis"
+                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center"/>
+                    <HyperlinkButton x:Name="TaskCancelButton" Grid.Column="1" Content="取消" FontSize="10.5"
+                                     Padding="4,0" Click="TaskCancel_Click"/>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <StackPanel x:Name="ToastPanel" Grid.RowSpan="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Margin="0,0,22,20" Spacing="8" IsHitTestVisible="False" Canvas.ZIndex="20"/>
+
+        <Grid x:Name="SplashOverlay" Grid.RowSpan="2" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+              Canvas.ZIndex="50">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16">
+                <Image Source="ms-appx:///Assets/logo.png" Width="76" Height="76"/>
+                <ProgressRing IsActive="True" Width="24" Height="24"/>
+                <TextBlock Text="正在整理方块…" FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

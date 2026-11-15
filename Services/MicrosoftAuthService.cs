@@ -1,0 +1,385 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MicLauncher.Models;
+
+namespace MicLauncher.Services;
+
+public sealed class DeviceCodeInfo
+{
+    [JsonPropertyName("user_code")] public string UserCode { get; set; } = "";
+    [JsonPropertyName("device_code")] public string DeviceCode { get; set; } = "";
+    [JsonPropertyName("verification_uri")] public string VerificationUri { get; set; } = "";
+    [JsonPropertyName("expires_in")] public int ExpiresIn { get; set; }
+    [JsonPropertyName("interval")] public int Interval { get; set; } = 5;
+    [JsonPropertyName("message")] public string Message { get; set; } = "";
+}
+
+public sealed class MicrosoftAuthResult
+{
+    public string Name { get; set; } = "";
+    public string Uuid { get; set; } = "";
+    public string AccessToken { get; set; } = "";
+    public string RefreshToken { get; set; } = "";
+    public long ExpiresAt { get; set; }
+    public string SkinUrl { get; set; } = "";
+    public string ClientId { get; set; } = "";
+}
+
+public sealed class AuthenticationExpiredException : Exception
+{
+    public AuthenticationExpiredException(string message) : base(message) { }
+}
+
+public sealed class MicrosoftAuthService
+{
+    // App registration owned by this project. Microsoft shows the registered name,
+    // "MicLauncher", on the sign-in page. Client IDs are public identifiers.
+    public const string DefaultClientId = "280d0e29-78da-4b60-98c9-0e6dcd99fdf5";
+
+    // Kept only to identify accounts created by the old development build. It must
+    // never be used for new logins: Microsoft would show another app's name.
+    public const string LegacyCommunityClientId = "c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb";
+
+    private const string DeviceCodeUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
+    private const string TokenUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+    private const string Scope = "XboxLive.signin offline_access";
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    private sealed class OAuthError
+    {
+        [JsonPropertyName("error")] public string Error { get; set; } = "";
+        [JsonPropertyName("error_description")] public string ErrorDescription { get; set; } = "";
+    }
+
+    private sealed class OAuthToken
+    {
+        [JsonPropertyName("access_token")] public string AccessToken { get; set; } = "";
+        [JsonPropertyName("refresh_token")] public string RefreshToken { get; set; } = "";
+        [JsonPropertyName("expires_in")] public int ExpiresIn { get; set; }
+        [JsonPropertyName("token_type")] public string TokenType { get; set; } = "";
+    }
+
+    private sealed class XblUserToken
+    {
+        [JsonPropertyName("Token")] public string Token { get; set; } = "";
+        [JsonPropertyName("DisplayClaims")] public XblClaims? DisplayClaims { get; set; }
+    }
+
+    private sealed class XblClaims
+    {
+        [JsonPropertyName("xui")] public List<XblXui> Xui { get; set; } = new();
+    }
+
+    private sealed class XblXui
+    {
+        [JsonPropertyName("uhs")] public string Uhs { get; set; } = "";
+    }
+
+    private sealed class MinecraftToken
+    {
+        [JsonPropertyName("access_token")] public string AccessToken { get; set; } = "";
+        [JsonPropertyName("expires_in")] public int ExpiresIn { get; set; }
+    }
+
+    private sealed class MinecraftProfile
+    {
+        [JsonPropertyName("id")] public string Id { get; set; } = "";
+        [JsonPropertyName("name")] public string Name { get; set; } = "";
+        [JsonPropertyName("skins")] public List<MinecraftSkin> Skins { get; set; } = new();
+    }
+
+    private sealed class MinecraftSkin
+    {
+        [JsonPropertyName("url")] public string Url { get; set; } = "";
+        [JsonPropertyName("state")] public string State { get; set; } = "";
+    }
+
+    public string ResolveClientId(string configured)
+        => string.IsNullOrWhiteSpace(configured) ? DefaultClientId : configured.Trim();
+
+    public async Task<DeviceCodeInfo> StartDeviceCodeAsync(string clientId, CancellationToken ct = default)
+    {
+        clientId = ResolveClientId(clientId);
+        Log.Info($"Microsoft 设备码登录开始，ClientId={clientId}");
+        try
+        {
+            var result = await HttpService.PostFormAsync<DeviceCodeInfo>(DeviceCodeUrl, new[]
+            {
+                new KeyValuePair<string, string>("client_id", clientId),
+                new KeyValuePair<string, string>("tenant", "consumers"),
+                new KeyValuePair<string, string>("scope", Scope)
+            }, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(result.DeviceCode))
+                throw new InvalidOperationException("Microsoft 未返回设备码，请检查客户端 ID 是否已启用公共客户端流。");
+            return result;
+        }
+        catch (ApiException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
+        {
+            if (ex.Body.Contains("marked as 'mobile'", StringComparison.OrdinalIgnoreCase) ||
+                ex.Body.Contains("70002", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "这个 Azure 应用还没有启用设备代码登录。\r\n\r\n" +
+                    "请打开 Azure 门户 → 应用注册 → 你的应用 → 身份验证 → “允许公共客户端流”选择“是”，保存后再登录。" +
+                    "\r\n\r\nAADSTS70002: client application must be marked as 'mobile'.");
+            var explanation = ParseOAuthError(ex.Body);
+            throw new InvalidOperationException(
+                $"无法创建 Microsoft 登录请求：{explanation}\r\n请检查 Azure 应用的客户端 ID 与身份验证配置。");
+        }
+    }
+
+    public async Task<MicrosoftAuthResult> WaitForLoginAsync(DeviceCodeInfo deviceCode, string clientId,
+        IProgress<string>? status = null, CancellationToken ct = default)
+    {
+        clientId = ResolveClientId(clientId);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(deviceCode.ExpiresIn);
+        var interval = Math.Max(3, deviceCode.Interval);
+        OAuthToken? token = null;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(TimeSpan.FromSeconds(interval), ct).ConfigureAwait(false);
+            status?.Report("正在等待浏览器中的授权…");
+            try
+            {
+                token = await HttpService.PostFormAsync<OAuthToken>(TokenUrl, new[]
+                {
+                    new KeyValuePair<string, string>("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                    new KeyValuePair<string, string>("client_id", clientId),
+                    new KeyValuePair<string, string>("device_code", deviceCode.DeviceCode)
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+            catch (ApiException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
+            {
+                using var doc = JsonDocument.Parse(ex.Body);
+                var error = doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() ?? "" : "";
+                switch (error)
+                {
+                    case "authorization_pending":
+                        continue;
+                    case "slow_down":
+                        interval += 5;
+                        continue;
+                    case "expired_token":
+                        throw new InvalidOperationException("登录代码已过期，请重新发起正版登录。");
+                    case "authorization_declined":
+                        throw new OperationCanceledException("你已在浏览器中取消登录。");
+                    case "bad_verification_code":
+                        throw new InvalidOperationException("登录代码无效，请重新发起正版登录。");
+                    default:
+                        throw new InvalidOperationException(
+                            $"Microsoft 登录失败：{ParseOAuthError(ex.Body)}");
+                }
+            }
+        }
+
+        if (token is null || string.IsNullOrWhiteSpace(token.AccessToken))
+            throw new InvalidOperationException("登录等待超时，请重新发起正版登录。");
+        if (string.IsNullOrWhiteSpace(token.RefreshToken))
+            throw new InvalidOperationException("Microsoft 未返回 refresh_token，请确认 scope 包含 offline_access。");
+
+        status?.Report("正在验证 Xbox 账户…");
+        return await ExchangeAsync(token, clientId, ct).ConfigureAwait(false);
+    }
+
+    public async Task<MicrosoftAuthResult> RefreshAsync(string refreshToken, string clientId,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken))
+            throw new AuthenticationExpiredException("登录凭据已失效，请重新登录 Microsoft 账户。");
+        clientId = ResolveClientId(clientId);
+        OAuthToken token;
+        try
+        {
+            token = await HttpService.PostFormAsync<OAuthToken>(TokenUrl, new[]
+            {
+                new KeyValuePair<string, string>("grant_type", "refresh_token"),
+                new KeyValuePair<string, string>("client_id", clientId),
+                new KeyValuePair<string, string>("refresh_token", refreshToken),
+                new KeyValuePair<string, string>("scope", Scope)
+            }, ct).ConfigureAwait(false);
+        }
+        catch (ApiException ex)
+        {
+            Log.Warn("刷新 Microsoft 令牌失败", ex);
+            throw new AuthenticationExpiredException("Microsoft 登录已过期，请重新登录。");
+        }
+
+        if (string.IsNullOrWhiteSpace(token.AccessToken))
+            throw new AuthenticationExpiredException("Microsoft 登录已过期，请重新登录。");
+        if (string.IsNullOrWhiteSpace(token.RefreshToken))
+            token.RefreshToken = refreshToken;
+        return await ExchangeAsync(token, clientId, ct).ConfigureAwait(false);
+    }
+
+    private async Task<MicrosoftAuthResult> ExchangeAsync(OAuthToken oauth, string clientId, CancellationToken ct)
+    {
+        var xblJson = JsonSerializer.Serialize(new
+        {
+            Properties = new
+            {
+                AuthMethod = "RPS",
+                SiteName = "user.auth.xboxlive.com",
+                RpsTicket = "d=" + oauth.AccessToken
+            },
+            RelyingParty = "http://auth.xboxlive.com",
+            TokenType = "JWT"
+        });
+        var xbl = JsonSerializer.Deserialize<XblUserToken>(
+            await HttpService.PostJsonRawAsync("https://user.auth.xboxlive.com/user/authenticate", xblJson, ct)
+                .ConfigureAwait(false), JsonOptions);
+        if (xbl is null || string.IsNullOrWhiteSpace(xbl.Token))
+            throw new InvalidOperationException("Xbox Live 用户认证失败。");
+
+        var xstsJson = JsonSerializer.Serialize(new
+        {
+            Properties = new
+            {
+                SandboxId = "RETAIL",
+                UserTokens = new[] { xbl.Token }
+            },
+            RelyingParty = "rp://api.minecraftservices.com/",
+            TokenType = "JWT"
+        });
+
+        string xstsBody;
+        try
+        {
+            xstsBody = await HttpService.PostJsonRawAsync("https://xsts.auth.xboxlive.com/xsts/authorize", xstsJson, ct)
+                .ConfigureAwait(false);
+        }
+        catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new InvalidOperationException(TranslateXstsError(ex.Body));
+        }
+
+        var xsts = JsonSerializer.Deserialize<XblUserToken>(xstsBody, JsonOptions);
+        var uhs = xsts?.DisplayClaims?.Xui.FirstOrDefault()?.Uhs;
+        if (xsts is null || string.IsNullOrWhiteSpace(xsts.Token) || string.IsNullOrWhiteSpace(uhs))
+            throw new InvalidOperationException("Xbox 安全令牌验证失败。");
+
+        var loginJson = JsonSerializer.Serialize(new
+        {
+            identityToken = $"XBL3.0 x={uhs};{xsts.Token}"
+        });
+        MinecraftToken mcToken;
+        try
+        {
+            mcToken = JsonSerializer.Deserialize<MinecraftToken>(
+                await HttpService.PostJsonRawAsync("https://api.minecraftservices.com/authentication/login_with_xbox",
+                    loginJson, ct).ConfigureAwait(false), JsonOptions) ?? new MinecraftToken();
+        }
+        catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            throw new InvalidOperationException("登录尝试过于频繁，请等待几分钟后重试。");
+        }
+        catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new InvalidOperationException("当前网络的登录请求被拒绝。若正在使用 VPN 或加速器，请更换节点后重试。");
+        }
+
+        if (string.IsNullOrWhiteSpace(mcToken.AccessToken))
+            throw new InvalidOperationException("Minecraft 服务未返回访问令牌。");
+
+        // The Entitlements endpoint is the authoritative ownership check.
+        try
+        {
+            var entitlements = await HttpService.GetRawAsync("https://api.minecraftservices.com/entitlements/mcstore",
+                mcToken.AccessToken, ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(entitlements);
+            var count = doc.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array
+                ? items.GetArrayLength()
+                : 0;
+            if (count == 0)
+                throw new InvalidOperationException(
+                    "该 Microsoft 账户尚未拥有 Minecraft Java Edition。\r\n请先在 Microsoft Store / Xbox 应用中购买或领取游戏。");
+        }
+        catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            throw new InvalidOperationException("Minecraft 登录凭据被拒绝，请重新登录。");
+        }
+
+        MinecraftProfile profile;
+        try
+        {
+            var profileBody = await HttpService.GetRawAsync("https://api.minecraftservices.com/minecraft/profile",
+                mcToken.AccessToken, ct).ConfigureAwait(false);
+            profile = JsonSerializer.Deserialize<MinecraftProfile>(profileBody, JsonOptions)
+                      ?? throw new InvalidOperationException();
+        }
+        catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new InvalidOperationException(
+                "该账户还没有 Minecraft 玩家档案。请先创建 Java Edition 用户名后再登录。");
+        }
+
+        return new MicrosoftAuthResult
+        {
+            Name = profile.Name,
+            Uuid = profile.Id,
+            AccessToken = mcToken.AccessToken,
+            RefreshToken = oauth.RefreshToken,
+            ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + mcToken.ExpiresIn - 900,
+            SkinUrl = profile.Skins.FirstOrDefault(x => x.State.Equals("ACTIVE", StringComparison.OrdinalIgnoreCase))?.Url
+                      ?? profile.Skins.FirstOrDefault()?.Url ?? "",
+            ClientId = clientId
+        };
+    }
+
+    public async Task<Account> EnsureFreshAsync(Account account, CancellationToken ct = default)
+    {
+        if (!account.IsMicrosoft) return account;
+        if (string.IsNullOrWhiteSpace(account.ClientId) || account.ClientId == LegacyCommunityClientId)
+            throw new AuthenticationExpiredException(
+                "此账户使用了旧版公共客户端 ID 登录。请配置自己的 Azure 应用 ID，然后重新登录 Microsoft 账户。");
+        if (account.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300
+            && !string.IsNullOrWhiteSpace(account.ProtectedAccessToken))
+            return account;
+
+        var refresh = SecretProtector.Unprotect(account.ProtectedRefreshToken);
+        if (string.IsNullOrWhiteSpace(refresh))
+            throw new AuthenticationExpiredException("Microsoft 登录凭据缺失，请重新登录。");
+
+        var result = await RefreshAsync(refresh, account.ClientId, ct).ConfigureAwait(false);
+        account.Name = result.Name;
+        account.Uuid = result.Uuid;
+        account.SkinUrl = result.SkinUrl;
+        account.ExpiresAt = result.ExpiresAt;
+        account.ProtectedAccessToken = SecretProtector.Protect(result.AccessToken);
+        account.ProtectedRefreshToken = SecretProtector.Protect(result.RefreshToken);
+        account.ClientId = result.ClientId;
+        account.LastError = null;
+        return account;
+    }
+
+    private static string ParseOAuthError(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var code = doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : null;
+            var desc = doc.RootElement.TryGetProperty("error_description", out var d) ? d.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(desc)) return $"{code}: {desc}";
+            return code ?? body;
+        }
+        catch
+        {
+            return body;
+        }
+    }
+
+    private static string TranslateXstsError(string body)
+    {
+        if (body.Contains("2148916233"))
+            return "该 Microsoft 账户尚未创建 Xbox 档案。请先登录 xbox.com 完成注册，再回来重试。";
+        if (body.Contains("2148916235"))
+            return "当前网络所在的国家或地区不支持 Xbox Live 登录。请更换网络后重试。";
+        if (body.Contains("2148916238"))
+            return "该账户的年龄信息不满足 Xbox Live 要求。请由成年家庭成员完成授权后再登录。";
+        if (body.Contains("2148916227"))
+            return "该 Microsoft 账户已被 Xbox Live 封禁，无法登录。";
+        return "Xbox Live 身份验证失败，请稍后重试。";
+    }
+}

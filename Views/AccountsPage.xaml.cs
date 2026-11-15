@@ -1,0 +1,388 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using MicLauncher.Models;
+using MicLauncher.Services;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+
+namespace MicLauncher.Views;
+
+public sealed partial class AccountsPage : UserControl, IRefreshablePage
+{
+    private readonly AppState _state = App.State;
+    private readonly MainWindow _shell = App.Shell!;
+    private bool _loggingIn;
+    private CancellationTokenSource? _loginCts;
+    private bool _loginCompleted;
+
+    public AccountsPage()
+    {
+        InitializeComponent();
+    }
+
+    public Task OnShownAsync()
+    {
+        RebuildAccounts();
+        return Task.CompletedTask;
+    }
+
+    private void RebuildAccounts()
+    {
+        AccountPanel.Children.Clear();
+        AccountCount.Text = $"{_state.Accounts.Count} 个账户";
+        EmptyAccountCard.Visibility = _state.Accounts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ClientIdNotice.IsOpen = _state.Accounts.Any(x => x.IsMicrosoft &&
+            (string.IsNullOrWhiteSpace(x.ClientId) || x.ClientId == MicrosoftAuthService.LegacyCommunityClientId));
+
+        foreach (var account in _state.Accounts)
+        {
+            var selected = ReferenceEquals(account, _state.SelectedAccount);
+            var content = new Grid { ColumnSpacing = 12 };
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var avatar = new PersonPicture
+            {
+                Width = 40,
+                Height = 40,
+                DisplayName = account.Name,
+                ProfilePicture = account.Avatar,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            content.Children.Add(avatar);
+
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
+            text.Children.Add(new TextBlock
+            {
+                Text = account.Name,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            text.Children.Add(new TextBlock
+            {
+                Text = account.KindName + "  ·  " + ShortUuid(account.Uuid),
+                FontSize = 10,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            Grid.SetColumn(text, 1);
+            content.Children.Add(text);
+
+            if (selected)
+            {
+                var badge = new Border
+                {
+                    Background = new SolidColorBrush(ColorHelper.FromArgb(0x26, 0x7A, 0xD9, 0x8B)),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = "当前",
+                        FontSize = 9.5,
+                        Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B))
+                    }
+                };
+                Grid.SetColumn(badge, 2);
+                content.Children.Add(badge);
+            }
+
+            var selectButton = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(12, 8, 12, 8),
+                CornerRadius = new CornerRadius(8),
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                BorderBrush = selected
+                    ? (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"]
+                    : (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                BorderThickness = new Thickness(selected ? 1.4 : 1),
+                Content = content,
+                Tag = account
+            };
+            selectButton.Click += (_, _) =>
+            {
+                _state.SelectedAccount = account;
+                RebuildAccounts();
+                _shell.Toast("已切换账户", account.Name, ToastKind.Info);
+            };
+
+            var remove = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE74D", FontSize = 12 },
+                Width = 34,
+                Height = 34,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTipService.SetToolTip(remove, "移除此账户");
+            remove.Click += async (_, _) => await RemoveAccountAsync(account);
+
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(selectButton);
+            Grid.SetColumn(remove, 1);
+            row.Children.Add(remove);
+            AccountPanel.Children.Add(row);
+        }
+    }
+
+    private static string ShortUuid(string uuid) => uuid.Length >= 8 ? uuid[..8] : uuid;
+
+    private async Task RemoveAccountAsync(Account account)
+    {
+        var ok = await _shell.ConfirmAsync("移除账户",
+            $"确定要移除“{account.Name}”吗？\r\n本机保存的登录令牌也会一并删除。", "移除", danger: true);
+        if (!ok) return;
+        _state.RemoveAccount(account);
+        RebuildAccounts();
+        _shell.Toast("账户已移除", account.Name, ToastKind.Success);
+    }
+
+    private void OfflineNameBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var text = OfflineNameBox.Text;
+        AddOfflineButton.IsEnabled = text.Length >= 3 && text.Length <= 16 && Regex.IsMatch(text, "^[A-Za-z0-9_]+$");
+    }
+
+    private void OfflineNameBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter && AddOfflineButton.IsEnabled) AddOffline_Click(sender, e);
+    }
+
+    private void AddOffline_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var account = _state.AddOfflineAccount(OfflineNameBox.Text);
+            OfflineNameBox.Text = "";
+            RebuildAccounts();
+            _shell.Toast("离线账户已创建", account.Name, ToastKind.Success);
+        }
+        catch (Exception ex)
+        {
+            _shell.Toast("无法创建离线账户", ex.Message, ToastKind.Error);
+        }
+    }
+
+    private async void MicrosoftLogin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loggingIn) return;
+        var clientId = _state.Auth.ResolveClientId(_state.Settings.MsaClientId);
+        if (clientId == MicrosoftAuthService.LegacyCommunityClientId || !Guid.TryParse(clientId, out _))
+        {
+            await ShowClientIdSetupAsync();
+            return;
+        }
+
+        _loggingIn = true;
+        _loginCompleted = false;
+        MicrosoftLoginButton.IsEnabled = false;
+        _loginCts = new CancellationTokenSource();
+        var ct = _loginCts.Token;
+
+        DeviceCodeInfo device;
+        try
+        {
+            device = await _state.Auth.StartDeviceCodeAsync(clientId, ct);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("创建 Microsoft 设备码失败", ex);
+            _loggingIn = false;
+            MicrosoftLoginButton.IsEnabled = true;
+            await _shell.ShowMessageAsync("Microsoft 登录失败", ex.Message);
+            return;
+        }
+
+        var status = new TextBlock
+        {
+            Text = "正在等待浏览器中的授权…",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        };
+        var codeText = new TextBlock
+        {
+            Text = device.UserCode,
+            FontSize = 30,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 8, 0, 10)
+        };
+        var openButton = new HyperlinkButton
+        {
+            Content = "打开 microsoft.com/link",
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var copyButton = new Button
+        {
+            Content = "复制代码",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        var ring = new ProgressRing { IsActive = true, Width = 20, Height = 20, Margin = new Thickness(0, 8, 0, 0) };
+
+        var panel = new StackPanel { Spacing = 6, MinWidth = 430 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "在浏览器中输入下面的一次性代码，并授权 Minecraft。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(new Border
+        {
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 8, 0, 4),
+            Child = codeText
+        });
+        panel.Children.Add(copyButton);
+        panel.Children.Add(openButton);
+        panel.Children.Add(ring);
+        panel.Children.Add(status);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "设备码 15 分钟内有效。登录令牌经 Windows DPAPI 加密后仅保存在本机。",
+            FontSize = 10,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 0)
+        });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "登录 Microsoft 账户",
+            Content = panel,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.None
+        };
+        dialog.Closed += (_, _) =>
+        {
+            if (!_loginCompleted) _loginCts?.Cancel();
+        };
+
+        openButton.Click += (_, _) => OpenUrl(device.VerificationUri);
+        copyButton.Click += (_, _) =>
+        {
+            var package = new DataPackage();
+            package.SetText(device.UserCode);
+            Clipboard.SetContent(package);
+            _shell.Toast("代码已复制", device.UserCode, ToastKind.Success);
+        };
+
+        _ = dialog.ShowAsync();
+        OpenUrl(device.VerificationUri);
+
+        try
+        {
+            var result = await _state.Auth.WaitForLoginAsync(device, clientId, new Progress<string>(s =>
+            {
+                status.Text = s;
+            }), ct);
+            ct.ThrowIfCancellationRequested();
+            _loginCompleted = true;
+            status.Text = "授权成功，正在读取玩家档案…";
+            var account = _state.AddOrUpdateMicrosoftAccount(result);
+            await _state.Skins.LoadAvatarAsync(account);
+            dialog.Hide();
+            RebuildAccounts();
+            _shell.Toast("正版登录成功", $"欢迎回来，{account.Name}", ToastKind.Success);
+        }
+        catch (OperationCanceledException)
+        {
+            _loginCompleted = true;
+            try { dialog.Hide(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Microsoft 登录失败", ex);
+            _loginCompleted = true;
+            try { dialog.Hide(); } catch { }
+            await _shell.ShowMessageAsync("Microsoft 登录失败", ex.Message);
+        }
+        finally
+        {
+            _loginCts?.Dispose();
+            _loginCts = null;
+            _loggingIn = false;
+            MicrosoftLoginButton.IsEnabled = true;
+        }
+    }
+
+    private async Task ShowClientIdSetupAsync()
+    {
+        var panel = new StackPanel { Spacing = 8, MinWidth = 460 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "当前保存的客户端 ID 不可用（或来自旧版公共应用）。MicLauncher 默认应用已经注册为 MicLauncher；请先在设置页恢复默认 ID，或注册你自己的 Azure 应用。Microsoft 授权页面显示的名称由 Azure 应用注册决定。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "1. 先拥有一个 Microsoft Entra 目录。\n" +
+                   "2. 在 Azure 应用注册中新建应用，名称填写 MicLauncher。\n" +
+                   "3. 账户类型选择“仅个人 Microsoft 账户”。\n" +
+                   "4. 在“身份验证”中启用“允许公共客户端流”。\n" +
+                   "5. 复制“应用程序(客户端) ID”，粘贴到设置页。\n\n" +
+                   "如果你看到“创建应用程序的功能已被弃用”或“没有目录”，说明当前 Microsoft 账户还没有 Entra 目录。请先注册免费 Azure 账户，或加入 Microsoft 365 开发人员计划。",
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21
+        });
+        var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 4, 0, 0) };
+        var portalLink = new HyperlinkButton { Content = "已开通目录：打开应用注册", FontSize = 11 };
+        portalLink.Click += (_, _) => OpenUrl("https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade");
+        var devLink = new HyperlinkButton { Content = "加入 M365 开发人员计划", FontSize = 11 };
+        devLink.Click += (_, _) => OpenUrl("https://developer.microsoft.com/microsoft-365/dev-program");
+        links.Children.Add(portalLink);
+        links.Children.Add(devLink);
+        panel.Children.Add(links);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "先配置 Microsoft 登录",
+            Content = panel,
+            PrimaryButtonText = "前往设置",
+            SecondaryButtonText = "注册免费 Azure",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Secondary)
+            OpenUrl("https://azure.microsoft.com/free/");
+        if (result != ContentDialogResult.None)
+            await _shell.NavigateToAsync("settings");
+    }
+
+    private void OpenUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _shell.Toast("无法打开浏览器", ex.Message + "\r\n请手动访问 https://www.microsoft.com/link", ToastKind.Error);
+        }
+    }
+
+    private void LearnMore_Click(object sender, RoutedEventArgs e)
+        => OpenUrl("https://www.minecraft.net/zh-hans/store/minecraft-java-bedrock-edition-pc");
+
+    private async void AccountSettings_Click(object sender, RoutedEventArgs e)
+        => await _shell.NavigateToAsync("settings");
+}

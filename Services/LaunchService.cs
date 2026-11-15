@@ -1,0 +1,416 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using MicLauncher.Models;
+
+namespace MicLauncher.Services;
+
+public sealed class LaunchResult
+{
+    public Process Process { get; set; } = null!;
+    public string LogPath { get; set; } = "";
+    public string JavaPath { get; set; } = "";
+}
+
+public sealed class LaunchService
+{
+    private readonly ConfigService _config;
+    private readonly VersionService _versions;
+    private readonly JavaService _java;
+    private readonly MicrosoftAuthService _auth;
+
+    public LaunchService(ConfigService config, VersionService versions, JavaService java, MicrosoftAuthService auth)
+    {
+        _config = config;
+        _versions = versions;
+        _java = java;
+        _auth = auth;
+    }
+
+    public async Task<LaunchResult> LaunchAsync(InstalledVersion version, Account account,
+        IProgress<string>? status = null, CancellationToken ct = default)
+    {
+        if (account.IsMicrosoft)
+        {
+            status?.Report("正在检查正版登录状态…");
+            await _auth.EnsureFreshAsync(account, ct).ConfigureAwait(false);
+        }
+
+        status?.Report("正在解析游戏版本…");
+        var resolved = await _versions.ResolveAsync(version.Id, ct).ConfigureAwait(false);
+        var gameDir = _versions.MinecraftDirectory;
+        Directory.CreateDirectory(gameDir);
+        Directory.CreateDirectory(Path.Combine(gameDir, "logs"));
+
+        if (!File.Exists(resolved.ClientJar))
+            throw new FileNotFoundException(
+                $"版本核心文件缺失：{resolved.ClientJar}\r\n请在“版本管理”中修复或重新下载此版本。");
+
+        status?.Report("正在选择 Java 运行时…");
+        var java = _java.ChooseBest(resolved.JavaMajor, _config.Settings.JavaPath)
+                   ?? throw new InvalidOperationException(
+                       $"没有找到可用的 Java {resolved.JavaMajor} 运行时。\r\n请安装 Java，或在设置中手动指定 java.exe。");
+        if (java.Major < resolved.JavaMajor)
+            Log.Warn($"Java {java.Major} 低于推荐版本 {resolved.JavaMajor}，可能影响游戏启动。");
+
+        status?.Report("正在准备本地库…");
+        var nativesDir = Path.Combine(resolved.VersionDirectory, "natives");
+        ExtractNatives(resolved, nativesDir, ct);
+
+        var classpath = BuildClasspath(resolved);
+        var replacements = BuildPlaceholders(resolved, account, nativesDir, classpath);
+        var jvmArgs = BuildJvmArguments(resolved, replacements, nativesDir);
+        var gameArgs = BuildGameArguments(resolved, replacements);
+
+        var logPath = Path.Combine(gameDir, "logs", $"mic-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        var all = new List<string>(jvmArgs);
+        if (!jvmArgs.Any(x => x.Equals("-cp", StringComparison.OrdinalIgnoreCase) ||
+                              x.Equals("-classpath", StringComparison.OrdinalIgnoreCase)))
+        {
+            all.Add("-cp");
+            all.Add(classpath);
+        }
+
+        all.Add(resolved.MainClass);
+        all.AddRange(gameArgs);
+
+        var psi = new ProcessStartInfo(java.Path)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            WorkingDirectory = gameDir,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var arg in all) psi.ArgumentList.Add(arg);
+
+        var safeCommand = SanitizeCommandLine(string.Join(" ", all.Select(QuoteForLog)), account);
+        Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+        await File.WriteAllTextAsync(logPath,
+            $"MicLauncher 1.0.0\r\n启动时间：{DateTime.Now:yyyy-MM-dd HH:mm:ss}\r\n" +
+            $"Java：{java.Path}\r\n账户：{account.Name} ({account.KindName})\r\n" +
+            $"版本：{resolved.Id}\r\n命令：{safeCommand}\r\n\r\n", Encoding.UTF8, ct).ConfigureAwait(false);
+
+        status?.Report("正在启动 Minecraft…");
+        Log.Info($"启动 {resolved.Id}，Java={java.Path}，内存={_config.Settings.MemoryMb}MB");
+        var sw = Stopwatch.StartNew();
+        var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        var logWriter = new StreamWriter(new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite),
+            new UTF8Encoding(false)) { AutoFlush = true };
+        var logGate = new object();
+        void WriteLog(string? line)
+        {
+            if (line is null) return;
+            Log.Game(line);
+            lock (logGate)
+            {
+                try { logWriter.WriteLine(line); } catch { }
+            }
+        }
+
+        process.OutputDataReceived += (_, e) => WriteLog(e.Data);
+        process.ErrorDataReceived += (_, e) => WriteLog(e.Data);
+        process.Exited += (_, _) =>
+        {
+            try
+            {
+                lock (logGate) logWriter.Dispose();
+                Log.Info($"Minecraft 进程退出，代码 {process.ExitCode}，耗时 {sw.Elapsed:hh\\:mm\\:ss}。");
+            }
+            catch { }
+        };
+
+        if (!process.Start())
+            throw new InvalidOperationException("无法创建 Java 进程。");
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+
+        var early = Task.Delay(1600, ct);
+        var exit = process.WaitForExitAsync(ct);
+        var completed = await Task.WhenAny(early, exit).ConfigureAwait(false);
+        if (completed == exit && process.HasExited)
+        {
+            var tail = ReadLogTail(logPath, 2600);
+            throw new InvalidOperationException(
+                $"游戏进程启动后立即退出（代码 {process.ExitCode}）。\r\n\r\n{tail}\r\n完整日志：{logPath}");
+        }
+
+        status?.Report("游戏已启动");
+        return new LaunchResult { Process = process, LogPath = logPath, JavaPath = java.Path };
+    }
+
+    private static string ReadLogTail(string path, int max)
+    {
+        try
+        {
+            var text = File.ReadAllText(path);
+            return text.Length <= max ? text : text[^max..];
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static string QuoteForLog(string arg) => arg.Contains(' ') ? $"\"{arg}\"" : arg;
+
+    private static string SanitizeCommandLine(string command, Account account)
+    {
+        command = Regex.Replace(command, @"(--accessToken\s+)\S+", "$1<redacted>");
+        return command;
+    }
+
+    private string BuildClasspath(ResolvedVersion version)
+    {
+        var entries = new List<string>();
+        foreach (var library in version.Libraries.Where(x => RuleEvaluator.IsAllowed(x.Rules)))
+        {
+            var artifact = library.Downloads?.Artifact;
+            string path;
+            if (artifact is not null && !string.IsNullOrWhiteSpace(artifact.Path))
+                path = Path.Combine(_versions.LibrariesPath, artifact.Path.Replace('/', '\\'));
+            else
+                path = Path.Combine(_versions.LibrariesPath, library.MavenPath.Replace('/', '\\'));
+            if (!File.Exists(path))
+            {
+                if (library.Natives is not null) continue;
+                throw new FileNotFoundException($"运行库缺失：{path}\r\n请重新安装此版本以补全文件。");
+            }
+            if (!entries.Contains(path, StringComparer.OrdinalIgnoreCase)) entries.Add(path);
+        }
+
+        entries.Add(version.ClientJar);
+        return string.Join(";", entries);
+    }
+
+    private Dictionary<string, string> BuildPlaceholders(ResolvedVersion version, Account account, string nativesDir,
+        string classpath)
+    {
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["auth_player_name"] = account.Name,
+            ["version_name"] = version.Id,
+            ["game_directory"] = _versions.MinecraftDirectory,
+            ["assets_root"] = _versions.AssetsPath,
+            ["assets_index_name"] = version.AssetsId,
+            ["auth_uuid"] = account.Uuid.Replace("-", ""),
+            ["auth_access_token"] = account.IsMicrosoft
+                ? SecretProtector.Unprotect(account.ProtectedAccessToken)
+                : "0",
+            ["auth_session"] = account.IsMicrosoft
+                ? "token:" + SecretProtector.Unprotect(account.ProtectedAccessToken) + ":" + account.Uuid
+                : "-",
+            ["user_type"] = account.IsMicrosoft ? "msa" : "legacy",
+            ["user_properties"] = "{}",
+            ["auth_xuid"] = "",
+            ["clientid"] = "",
+            ["version_type"] = version.Type,
+            ["natives_directory"] = nativesDir,
+            ["classpath"] = classpath,
+            ["classpath_separator"] = ";",
+            ["library_directory"] = _versions.LibrariesPath,
+            ["launcher_name"] = "MicLauncher",
+            ["launcher_version"] = "1.0.0",
+            ["resolution_width"] = "854",
+            ["resolution_height"] = "480",
+            ["quickPlayPath"] = "",
+            ["quickPlaySingleplayer"] = "",
+            ["quickPlayMultiplayer"] = "",
+            ["quickPlayRealms"] = ""
+        };
+    }
+
+    private List<string> BuildJvmArguments(ResolvedVersion version, Dictionary<string, string> replacements,
+        string nativesDir)
+    {
+        var args = new List<string>();
+        foreach (var entry in version.JvmArguments)
+        {
+            if (!RuleEvaluator.IsAllowed(entry.Rules)) continue;
+            foreach (var raw in entry.Values) args.Add(ReplacePlaceholders(raw, replacements));
+        }
+
+        args.RemoveAll(x => x.StartsWith("-Xmx", StringComparison.OrdinalIgnoreCase) ||
+                            x.StartsWith("-Xms", StringComparison.OrdinalIgnoreCase) ||
+                            x.StartsWith("-Djava.library.path=", StringComparison.OrdinalIgnoreCase));
+        args.Insert(0, $"-Xmx{_config.Settings.MemoryMb}M");
+        args.Insert(1, $"-Xms{Math.Min(1024, Math.Max(512, _config.Settings.MemoryMb / 4))}M");
+        args.Add($"-Djava.library.path={nativesDir}");
+        args.Add("-Dminecraft.launcher.brand=MicLauncher");
+        args.Add("-Dminecraft.launcher.version=1.0.0");
+        args.Add("-Dlog4j2.formatMsgNoLookups=true");
+        args.Add($"-Dminecraft.launcher.assets={version.AssetsId}");
+
+        if (!string.IsNullOrWhiteSpace(version.LoggingPath) && File.Exists(version.LoggingPath) &&
+            version.Logging is not null && !string.IsNullOrWhiteSpace(version.Logging.Argument))
+        {
+            var loggingArg = version.Logging.Argument.Replace("${path}", version.LoggingPath);
+            if (!args.Any(x => x.StartsWith("-Dlog4j.configurationFile=", StringComparison.OrdinalIgnoreCase)))
+                args.Add(loggingArg);
+        }
+
+        if (!string.IsNullOrWhiteSpace(_config.Settings.JvmArguments))
+        {
+            foreach (var extra in SplitArguments(_config.Settings.JvmArguments))
+                args.Add(extra);
+        }
+
+        for (var i = 0; i < args.Count; i++)
+            args[i] = Environment.ExpandEnvironmentVariables(args[i]);
+        return args;
+    }
+
+    private List<string> BuildGameArguments(ResolvedVersion version, Dictionary<string, string> replacements)
+    {
+        var result = new List<string>();
+        if (version.GameArguments.Count > 0)
+        {
+            foreach (var entry in version.GameArguments)
+            {
+                if (!RuleEvaluator.IsAllowed(entry.Rules)) continue;
+                foreach (var raw in entry.Values)
+                {
+                    var value = ReplacePlaceholders(raw, replacements);
+                    if (value.Length > 0) result.Add(value);
+                }
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(version.MinecraftArguments))
+        {
+            foreach (var raw in SplitArguments(version.MinecraftArguments))
+            {
+                var value = ReplacePlaceholders(raw, replacements);
+                if (value.Length > 0) result.Add(value);
+            }
+        }
+
+        return result;
+    }
+
+    private static string ReplacePlaceholders(string input, Dictionary<string, string> values)
+    {
+        return Regex.Replace(input, @"\$\{([^}]+)\}", match =>
+            values.TryGetValue(match.Groups[1].Value, out var value) ? value : "");
+    }
+
+    private static IEnumerable<string> SplitArguments(string commandLine)
+    {
+        var current = new StringBuilder();
+        var inQuotes = false;
+        foreach (var c in commandLine)
+        {
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(c) && !inQuotes)
+            {
+                if (current.Length > 0)
+                {
+                    yield return current.ToString();
+                    current.Clear();
+                }
+            }
+            else current.Append(c);
+        }
+
+        if (current.Length > 0) yield return current.ToString();
+    }
+
+    private void ExtractNatives(ResolvedVersion version, string nativesDir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(nativesDir);
+        foreach (var file in Directory.EnumerateFiles(nativesDir))
+        {
+            ct.ThrowIfCancellationRequested();
+            try { File.Delete(file); } catch { }
+        }
+
+        foreach (var library in version.Libraries.Where(x => RuleEvaluator.IsAllowed(x.Rules)))
+        {
+            // Modern manifests list each native classifier as its own library, e.g.
+            // org.lwjgl:lwjgl:3.3.3:natives-windows, instead of using a "natives" map.
+            var nameParts = library.Name.Split(':');
+            var nameClassifier = nameParts.Length > 3 ? nameParts[3].Split('@')[0] : "";
+            if (IsWindowsNativeClassifier(nameClassifier))
+            {
+                var nativePath = library.Downloads?.Artifact?.Path ?? library.MavenPath;
+                var path = Path.Combine(_versions.LibrariesPath, nativePath.Replace('/', '\\'));
+                if (File.Exists(path))
+                    ExtractZip(path, nativesDir, library.Extract?.Exclude ?? new List<string>(), ct);
+                continue;
+            }
+
+            if (library.Natives is null || !library.Natives.TryGetValue("windows", out var classifier))
+                continue;
+            classifier = classifier.Replace("${arch}", Environment.Is64BitOperatingSystem ? "64" : "32");
+            var native = library.Downloads?.Classifiers != null &&
+                         library.Downloads.Classifiers.TryGetValue(classifier, out var info)
+                ? info
+                : null;
+            string legacyPath;
+            if (native?.Path is { Length: > 0 })
+                legacyPath = Path.Combine(_versions.LibrariesPath, native.Path.Replace('/', '\\'));
+            else
+                legacyPath = Path.Combine(_versions.LibrariesPath, MavenPathWithClassifier(library.Name, classifier));
+            if (!File.Exists(legacyPath)) continue;
+            ExtractZip(legacyPath, nativesDir, library.Extract?.Exclude ?? new List<string>(), ct);
+        }
+    }
+
+    private static bool IsWindowsNativeClassifier(string classifier)
+    {
+        if (string.IsNullOrWhiteSpace(classifier)) return false;
+        if (classifier.Equals("natives-windows", StringComparison.OrdinalIgnoreCase) ||
+            classifier.Equals("natives-windows-64", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
+            classifier.Equals("natives-windows-arm64", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (RuntimeInformation.ProcessArchitecture == Architecture.X86 &&
+            classifier.Equals("natives-windows-x86", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private static string MavenPathWithClassifier(string name, string classifier)
+    {
+        var parts = name.Split(':');
+        if (parts.Length < 3) return Library.NameToPath(name);
+        var group = parts[0].Replace('.', '/');
+        var artifact = parts[1];
+        var version = parts[2];
+        return $"{group}/{artifact}/{version}/{artifact}-{version}-{classifier}.jar".Replace('/', '\\');
+    }
+
+    private static void ExtractZip(string zipPath, string targetDir, List<string> excludes, CancellationToken ct)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            foreach (var entry in archive.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (string.IsNullOrEmpty(entry.Name)) continue;
+                var name = entry.FullName.Replace('/', '\\');
+                if (name.StartsWith("META-INF\\", StringComparison.OrdinalIgnoreCase)) continue;
+                if (excludes.Any(x => name.StartsWith(x.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase))) continue;
+                var destination = Path.GetFullPath(Path.Combine(targetDir, name));
+                if (!destination.StartsWith(Path.GetFullPath(targetDir) + "\\", StringComparison.OrdinalIgnoreCase) &&
+                    !destination.Equals(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                entry.ExtractToFile(destination, true);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"解压本地库失败：{zipPath}", ex);
+        }
+    }
+}
