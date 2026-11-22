@@ -36,23 +36,19 @@
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="9">
-                            <Grid Width="20" Height="20">
-                                <Rectangle Width="8" Height="8" Fill="#FFF25022" HorizontalAlignment="Left"
-                                           VerticalAlignment="Top"/>
-                                <Rectangle Width="8" Height="8" Fill="#FF7FBA00" HorizontalAlignment="Right"
-                                           VerticalAlignment="Top"/>
-                                <Rectangle Width="8" Height="8" Fill="#FF00A4EF" HorizontalAlignment="Left"
-                                           VerticalAlignment="Bottom"/>
-                                <Rectangle Width="8" Height="8" Fill="#FFFFB900" HorizontalAlignment="Right"
-                                           VerticalAlignment="Bottom"/>
-                            </Grid>
-                            <TextBlock Text="MICROSOFT 账户" FontSize="9.5" FontWeight="SemiBold"
-                                       Foreground="#FFC5DDE6" VerticalAlignment="Center"/>
-                        </StackPanel>
+                        <Grid Width="20" Height="20" HorizontalAlignment="Right" VerticalAlignment="Top">
+                            <Rectangle Width="8" Height="8" Fill="#FFF25022" HorizontalAlignment="Left"
+                                       VerticalAlignment="Top"/>
+                            <Rectangle Width="8" Height="8" Fill="#FF7FBA00" HorizontalAlignment="Right"
+                                       VerticalAlignment="Top"/>
+                            <Rectangle Width="8" Height="8" Fill="#FF00A4EF" HorizontalAlignment="Left"
+                                       VerticalAlignment="Bottom"/>
+                            <Rectangle Width="8" Height="8" Fill="#FFFFB900" HorizontalAlignment="Right"
+                                       VerticalAlignment="Bottom"/>
+                        </Grid>
 
                         <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="6">
-                            <TextBlock Text="正版登录，联机与皮肤同步" FontSize="22" FontWeight="SemiBold"
+                            <TextBlock Text="正版登录" FontSize="22" FontWeight="SemiBold"
                                        Foreground="White"/>
                             <TextBlock Text="通过 Microsoft OAuth 设备代码登录，自动获取 Minecraft 档案与 Xbox 联机令牌。"
                                        FontSize="11.5" Foreground="#BFFFFFFF" TextWrapping="Wrap" MaxWidth="470"/>

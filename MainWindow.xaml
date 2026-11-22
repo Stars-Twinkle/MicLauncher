@@ -34,7 +34,7 @@
                            VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="7"
                         Padding="6,2" VerticalAlignment="Center">
-                    <TextBlock Text="1.0.2" FontSize="9" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <TextBlock Text="1.0.3" FontSize="9" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                 </Border>
             </StackPanel>
         </Grid>
@@ -111,7 +111,7 @@
                             <TextBlock Text="运行日志" FontSize="12"/>
                         </StackPanel>
                     </Button>
-                    <TextBlock Text="MicLauncher 1.0.2" FontSize="10"
+                    <TextBlock Text="MicLauncher 1.0.3" FontSize="10"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" Margin="10,2,0,0"/>
                 </StackPanel>
             </NavigationView.PaneFooter>
