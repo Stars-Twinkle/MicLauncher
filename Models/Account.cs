@@ -20,6 +20,8 @@ public sealed class Account : INotifyPropertyChanged
     public string ClientId { get; set; } = "";
     public long ExpiresAt { get; set; }
     public string SkinUrl { get; set; } = "";
+    public string SkinPath { get; set; } = "";
+    public bool SkinSlim { get; set; }
     public string ProtectedAccessToken { get; set; } = "";
     public string ProtectedRefreshToken { get; set; } = "";
     public string? LastError { get; set; }

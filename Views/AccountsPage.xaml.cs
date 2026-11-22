@@ -9,7 +9,9 @@ using Microsoft.UI.Xaml.Media;
 using MicLauncher.Models;
 using MicLauncher.Services;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Pickers;
 using Windows.System;
+using WinRT.Interop;
 
 namespace MicLauncher.Views;
 
@@ -38,7 +40,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
         AccountCount.Text = $"{_state.Accounts.Count} 个账户";
         EmptyAccountCard.Visibility = _state.Accounts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ClientIdNotice.IsOpen = _state.Accounts.Any(x => x.IsMicrosoft &&
-            (string.IsNullOrWhiteSpace(x.ClientId) || x.ClientId == MicrosoftAuthService.LegacyCommunityClientId));
+            string.IsNullOrWhiteSpace(x.ClientId));
 
         foreach (var account in _state.Accounts)
         {
@@ -115,6 +117,17 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
                 _shell.Toast("已切换账户", account.Name, ToastKind.Info);
             };
 
+            var skin = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE790", FontSize = 12 },
+                Width = 34,
+                Height = 34,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTipService.SetToolTip(skin, account.IsMicrosoft ? "刷新正版皮肤" : "更换离线皮肤");
+            skin.Click += async (_, _) => await ChangeSkinAsync(account);
+
             var remove = new Button
             {
                 Content = new FontIcon { Glyph = "\uE74D", FontSize = 12 },
@@ -129,14 +142,95 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             var row = new Grid { ColumnSpacing = 6 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(selectButton);
-            Grid.SetColumn(remove, 1);
+            Grid.SetColumn(skin, 1);
+            row.Children.Add(skin);
+            Grid.SetColumn(remove, 2);
             row.Children.Add(remove);
             AccountPanel.Children.Add(row);
         }
     }
 
     private static string ShortUuid(string uuid) => uuid.Length >= 8 ? uuid[..8] : uuid;
+
+    private async Task ChangeSkinAsync(Account account)
+    {
+        if (account.IsMicrosoft)
+        {
+            var ok = await _state.Skins.RefreshAvatarAsync(account);
+            RebuildAccounts();
+            _shell.Toast(ok ? "正版皮肤已更新" : "无法获取正版皮肤",
+                ok ? "已从 Minecraft 档案重新读取当前皮肤。" : "账户没有可用的皮肤地址，请重新登录。",
+                ok ? ToastKind.Success : ToastKind.Info);
+            return;
+        }
+
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+        picker.FileTypeFilter.Add(".png");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_shell));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+
+        var slim = await AskSkinModelAsync(account.SkinSlim);
+        if (slim is null) return;
+
+        var skinDir = Path.Combine(ConfigService.RootDirectory, "skins");
+        Directory.CreateDirectory(skinDir);
+        var target = Path.Combine(skinDir, account.Id + ".png");
+        var oldPath = account.SkinPath;
+        var oldAvatar = account.Avatar;
+        var oldSlim = account.SkinSlim;
+        try
+        {
+            File.Copy(file.Path, target, true);
+            account.SkinPath = target;
+            account.SkinSlim = slim.Value;
+            var ok = await _state.Skins.LoadAvatarAsync(account);
+            if (!ok)
+            {
+                account.SkinPath = oldPath;
+                account.Avatar = oldAvatar;
+                account.SkinSlim = oldSlim;
+                try { File.Delete(target); } catch { }
+                _shell.Toast("皮肤格式不正确", "请选择 64×64 或 64×32 的 Minecraft 皮肤 PNG。", ToastKind.Error);
+                return;
+            }
+
+            _state.SyncAccountsToSettings();
+            _state.Config.Save();
+            RebuildAccounts();
+            _shell.Toast("离线皮肤已保存", "启动器头像已更新；游戏内使用自定义皮肤需要皮肤模组。", ToastKind.Success);
+        }
+        catch (Exception ex)
+        {
+            account.SkinPath = oldPath;
+            account.Avatar = oldAvatar;
+            account.SkinSlim = oldSlim;
+            _shell.Toast("无法读取皮肤文件", ex.Message, ToastKind.Error);
+        }
+    }
+
+    private async Task<bool?> AskSkinModelAsync(bool currentSlim)
+    {
+        var wide = new RadioButton { Content = "Steve（4 像素手臂）", GroupName = "SkinModel", IsChecked = !currentSlim };
+        var slim = new RadioButton { Content = "Alex（3 像素手臂）", GroupName = "SkinModel", IsChecked = currentSlim };
+        var panel = new StackPanel { Spacing = 8, MinWidth = 300 };
+        panel.Children.Add(new TextBlock { Text = "选择皮肤的手臂模型。", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(wide);
+        panel.Children.Add(slim);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "皮肤模型",
+            Content = panel,
+            PrimaryButtonText = "应用",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+        return slim.IsChecked == true;
+    }
 
     private async Task RemoveAccountAsync(Account account)
     {
@@ -177,8 +271,18 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     private async void MicrosoftLogin_Click(object sender, RoutedEventArgs e)
     {
         if (_loggingIn) return;
-        var clientId = _state.Auth.ResolveClientId(_state.Settings.MsaClientId);
-        if (clientId == MicrosoftAuthService.LegacyCommunityClientId || !Guid.TryParse(clientId, out _))
+        string clientId;
+        try
+        {
+            clientId = _state.Auth.ResolveClientId(_state.Settings.MsaClientId);
+        }
+        catch (Exception ex)
+        {
+            _shell.Toast("没有可用的 Client ID", ex.Message, ToastKind.Error);
+            await ShowClientIdSetupAsync();
+            return;
+        }
+        if (!Guid.TryParse(clientId, out _))
         {
             await ShowClientIdSetupAsync();
             return;

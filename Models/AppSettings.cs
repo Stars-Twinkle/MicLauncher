@@ -11,6 +11,7 @@ public sealed class AppSettings
     public int DownloadThreads { get; set; } = 12;
     public string DownloadSource { get; set; } = "Official";
     public string MsaClientId { get; set; } = "";
+    public string MsaProfile { get; set; } = "mic";
     public string Accent { get; set; } = "Green";
     public string JvmArguments { get; set; } = "";
     public bool HideAfterLaunch { get; set; } = true;

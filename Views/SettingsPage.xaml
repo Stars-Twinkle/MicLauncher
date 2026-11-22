@@ -124,17 +124,19 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="Azure 客户端 ID" Style="{StaticResource SettingTitleStyle}"/>
-                            <TextBlock Text="默认使用本项目的 MicLauncher 应用，授权页会显示 MicLauncher。可在 Azure 身份验证中开启“允许公共客户端流”；也可以替换为你自己的应用 ID。"
-                                       Style="{StaticResource SettingDescriptionStyle}"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <TextBox x:Name="ClientIdBox" Width="300" FontSize="10.5" LostFocus="ClientId_LostFocus"
-                                     PlaceholderText="例如 00000000-0000-0000-0000-000000000000"/>
-                            <Button Click="ResetClientId_Click" ToolTipService.ToolTip="清空客户端 ID">
-                                <FontIcon Glyph="&#xE777;" FontSize="13"/>
+                            <ComboBox x:Name="ClientProfileCombo" Width="230" FontSize="13" MinHeight="36"
+                                      DisplayMemberPath="Name" SelectionChanged="ClientProfile_SelectionChanged"/>
+                            <Button Click="EditClientId_Click" ToolTipService.ToolTip="编辑当前配置的 Client ID">
+                                <FontIcon Glyph="&#xE70F;" FontSize="13"/>
                             </Button>
                         </StackPanel>
                     </Grid>
+                    <InfoBar x:Name="ThirdPartyClientNotice" IsOpen="False" IsClosable="False"
+                             Severity="Warning" FontSize="12.5" Title="第三方 Client ID"
+                             Message="当前使用第三方 Client ID。Microsoft 授权页会显示该应用的名称，登录可用性受该应用及 Microsoft/Mojang 条款约束。MicLauncher 不对您使用第三方 Client ID 的登录负责。"
+                             Margin="16,0,16,14"/>
                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="16,0"/>
                     <Grid Padding="16,12,16,14" ColumnSpacing="12">
                         <Grid.ColumnDefinitions>

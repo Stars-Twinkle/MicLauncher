@@ -12,6 +12,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private readonly AppState _state = App.State;
     private readonly MainWindow _shell = App.Shell!;
     private bool _loading;
+    private ClientIdProfile? _currentProfile;
 
     public SettingsPage()
     {
@@ -33,9 +34,15 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             GameDirBox.Text = s.GameDirectory;
             JavaPathBox.Text = s.JavaPath;
             JvmBox.Text = s.JvmArguments;
-            ClientIdBox.Text = string.IsNullOrWhiteSpace(s.MsaClientId)
-                ? MicrosoftAuthService.DefaultClientId
-                : s.MsaClientId;
+            ClientProfileCombo.ItemsSource = ClientIdCatalog.Profiles;
+            var profile = ClientIdCatalog.FindByKey(s.MsaProfile)
+                          ?? ClientIdCatalog.FindByClientId(s.MsaClientId)
+                          ?? ClientIdCatalog.Profiles.FirstOrDefault(x => !x.RequiresInput);
+            if (profile is not null && profile.RequiresInput && string.IsNullOrWhiteSpace(s.MsaClientId))
+                profile = ClientIdCatalog.Profiles.FirstOrDefault(x => !x.RequiresInput) ?? profile;
+            _currentProfile = profile;
+            ClientProfileCombo.SelectedItem = profile;
+            UpdateThirdPartyNotice(profile);
             MemoryBox.Value = Math.Clamp(s.MemoryMb, 1024, 65536);
             ThreadsBox.Value = Math.Clamp(s.DownloadThreads, 4, 64);
             SourceCombo.SelectedIndex = s.DownloadSource == "BMCLAPI" ? 1 : 0;
@@ -106,31 +113,105 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         Save();
     }
 
-    private void ClientId_LostFocus(object sender, RoutedEventArgs e)
+    private async void ClientProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
-        var value = ClientIdBox.Text.Trim();
-        if (value == MicrosoftAuthService.LegacyCommunityClientId)
+        if (ClientProfileCombo.SelectedItem is not ClientIdProfile profile) return;
+
+        if (profile.RequiresInput && string.IsNullOrWhiteSpace(profile.ClientId))
         {
-            ClientIdBox.Text = "";
-            _state.Settings.MsaClientId = "";
-            Save("旧公共客户端 ID 已拒绝，请填写自己的 Azure 应用 ID");
-            _shell.Toast("请使用自己的 Azure 应用",
-                "公共测试 ID 会在 Microsoft 页面显示其他启动器的名称，已停止使用。", ToastKind.Info);
+            var entered = await PromptForClientIdAsync(profile.Name,
+                $"{profile.Name} 的默认 Client ID 未内置。请填写你有权使用的应用 ID；该登录将以第三方应用身份进行。",
+                _state.Settings.MsaClientId);
+            if (string.IsNullOrWhiteSpace(entered))
+            {
+                _loading = true;
+                ClientProfileCombo.SelectedItem = _currentProfile;
+                _loading = false;
+                return;
+            }
+
+            ApplyProfile(profile, entered);
             return;
         }
-        if (value.Length > 0 && !Guid.TryParse(value, out _))
+
+        ApplyProfile(profile, profile.ClientId);
+    }
+
+    private async void EditClientId_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProfile is null) return;
+        var entered = await PromptForClientIdAsync("编辑 Client ID",
+            "填写你自己的 Azure 应用 Client ID。保存后会切换为自定义配置。",
+            _state.Settings.MsaClientId);
+        if (string.IsNullOrWhiteSpace(entered)) return;
+
+        var custom = ClientIdCatalog.FindByKey("custom") ?? ClientIdCatalog.Profiles.LastOrDefault();
+        if (custom is null) return;
+        ApplyProfile(custom, entered);
+        _loading = true;
+        ClientProfileCombo.SelectedItem = custom;
+        _loading = false;
+    }
+
+    private void ApplyProfile(ClientIdProfile profile, string clientId)
+    {
+        if (!Guid.TryParse(clientId, out _))
         {
-            _shell.Toast("客户端 ID 格式不正确", "Azure 应用 ID 应该是标准 GUID，例如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx。",
-                ToastKind.Error);
+            _shell.Toast("客户端 ID 格式不正确",
+                "Azure 应用 ID 应该是标准 GUID，例如 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx。", ToastKind.Error);
             return;
         }
-        var stored = value == MicrosoftAuthService.DefaultClientId ? "" : value;
-        if (stored == _state.Settings.MsaClientId) return;
-        _state.Settings.MsaClientId = stored;
-        Save(value == MicrosoftAuthService.DefaultClientId
-            ? "正在使用 MicLauncher 默认 Azure 应用"
-            : "客户端 ID 已保存");
+
+        _currentProfile = profile;
+        _state.Settings.MsaProfile = profile.Key;
+        _state.Settings.MsaClientId = profile.Key.Equals("mic", StringComparison.OrdinalIgnoreCase) ? "" : clientId.Trim();
+        UpdateThirdPartyNotice(profile);
+        Save(profile.ThirdParty
+            ? $"已切换为 {profile.Name}（第三方 Client ID）"
+            : $"已切换为 {profile.Name}");
+    }
+
+    private void UpdateThirdPartyNotice(ClientIdProfile? profile)
+    {
+        ThirdPartyClientNotice.IsOpen = profile?.ThirdParty == true;
+        if (profile?.ThirdParty == true)
+        {
+            ThirdPartyClientNotice.Title = profile.Name + " · 第三方 Client ID";
+            ThirdPartyClientNotice.Message =
+                "当前使用第三方 Client ID。Microsoft 授权页会显示该应用的名称，登录可用性受该应用及 Microsoft/Mojang 条款约束。MicLauncher 不对您使用第三方 Client ID 的登录负责。";
+        }
+    }
+
+    private async Task<string?> PromptForClientIdAsync(string profileName, string message, string current)
+    {
+        var box = new PasswordBox
+        {
+            Password = current,
+            PlaceholderText = "粘贴 Client ID（GUID）",
+            Width = 420,
+            PasswordRevealMode = PasswordRevealMode.Hidden
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 440 };
+        panel.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(box);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = profileName,
+            Content = panel,
+            PrimaryButtonText = "使用",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+        var value = box.Password.Trim();
+        if (!Guid.TryParse(value, out _))
+        {
+            _shell.Toast("客户端 ID 格式不正确", "Client ID 必须是标准 GUID。", ToastKind.Error);
+            return null;
+        }
+        return value;
     }
 
     private void MemoryBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -160,13 +241,6 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         if (_loading) return;
         _state.Settings.HideAfterLaunch = HideAfterLaunchToggle.IsOn;
         Save("启动行为已更新");
-    }
-
-    private void ResetClientId_Click(object sender, RoutedEventArgs e)
-    {
-        _state.Settings.MsaClientId = "";
-        ClientIdBox.Text = MicrosoftAuthService.DefaultClientId;
-        Save("已恢复 MicLauncher 默认 Azure 应用");
     }
 
     private async void BrowseGameDir_Click(object sender, RoutedEventArgs e)

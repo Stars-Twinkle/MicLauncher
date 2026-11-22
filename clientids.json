@@ -1,0 +1,39 @@
+{
+  "profiles": [
+    {
+      "key": "mic",
+      "name": "MicLauncher",
+      "clientId": "280d0e29-78da-4b60-98c9-0e6dcd99fdf5",
+      "thirdParty": false,
+      "requiresInput": false
+    },
+    {
+      "key": "prism",
+      "name": "Prism Launcher",
+      "clientId": "c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb",
+      "thirdParty": true,
+      "requiresInput": false
+    },
+    {
+      "key": "pcl",
+      "name": "PCL",
+      "clientId": "",
+      "thirdParty": true,
+      "requiresInput": true
+    },
+    {
+      "key": "hmcl",
+      "name": "HMCL",
+      "clientId": "",
+      "thirdParty": true,
+      "requiresInput": true
+    },
+    {
+      "key": "custom",
+      "name": "自定义 Client ID",
+      "clientId": "",
+      "thirdParty": false,
+      "requiresInput": true
+    }
+  ]
+}

@@ -33,14 +33,6 @@ public sealed class AuthenticationExpiredException : Exception
 
 public sealed class MicrosoftAuthService
 {
-    // App registration owned by this project. Microsoft shows the registered name,
-    // "MicLauncher", on the sign-in page. Client IDs are public identifiers.
-    public const string DefaultClientId = "280d0e29-78da-4b60-98c9-0e6dcd99fdf5";
-
-    // Kept only to identify accounts created by the old development build. It must
-    // never be used for new logins: Microsoft would show another app's name.
-    public const string LegacyCommunityClientId = "c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb";
-
     private const string DeviceCodeUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
     private const string TokenUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
     private const string Scope = "XboxLive.signin offline_access";
@@ -96,7 +88,13 @@ public sealed class MicrosoftAuthService
     }
 
     public string ResolveClientId(string configured)
-        => string.IsNullOrWhiteSpace(configured) ? DefaultClientId : configured.Trim();
+    {
+        var id = string.IsNullOrWhiteSpace(configured) ? ClientIdCatalog.DefaultClientId : configured.Trim();
+        if (!Guid.TryParse(id, out _))
+            throw new InvalidOperationException(
+                "没有可用的 Microsoft Client ID。请检查程序目录下的 clientids.json，或到“设置 → Microsoft 登录”选择一个配置。");
+        return id;
+    }
 
     public async Task<DeviceCodeInfo> StartDeviceCodeAsync(string clientId, CancellationToken ct = default)
     {
@@ -331,9 +329,9 @@ public sealed class MicrosoftAuthService
     public async Task<Account> EnsureFreshAsync(Account account, CancellationToken ct = default)
     {
         if (!account.IsMicrosoft) return account;
-        if (string.IsNullOrWhiteSpace(account.ClientId) || account.ClientId == LegacyCommunityClientId)
+        if (string.IsNullOrWhiteSpace(account.ClientId))
             throw new AuthenticationExpiredException(
-                "此账户使用了旧版公共客户端 ID 登录。请配置自己的 Azure 应用 ID，然后重新登录 Microsoft 账户。");
+                "此账户缺少 Client ID 记录，请在设置中选择登录配置后重新登录 Microsoft 账户。");
         if (account.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300
             && !string.IsNullOrWhiteSpace(account.ProtectedAccessToken))
             return account;

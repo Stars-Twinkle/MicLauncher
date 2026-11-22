@@ -44,6 +44,27 @@ public sealed class LaunchService
         Directory.CreateDirectory(gameDir);
         Directory.CreateDirectory(Path.Combine(gameDir, "logs"));
 
+        var launchUuid = account.Uuid;
+        if (!account.IsMicrosoft)
+        {
+            try
+            {
+                if (OfflineSkinService.HasCustomSkin(account))
+                {
+                    status?.Report("正在准备离线皮肤…");
+                    launchUuid = await OfflineSkinService.PrepareAsync(version, account, gameDir).ConfigureAwait(false);
+                }
+                else
+                {
+                    await OfflineSkinService.RemoveAsync(gameDir).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("离线皮肤准备失败，将使用默认皮肤", ex);
+            }
+        }
+
         if (!File.Exists(resolved.ClientJar))
             throw new FileNotFoundException(
                 $"版本核心文件缺失：{resolved.ClientJar}\r\n请在“版本管理”中修复或重新下载此版本。");
@@ -60,7 +81,7 @@ public sealed class LaunchService
         ExtractNatives(resolved, nativesDir, ct);
 
         var classpath = BuildClasspath(resolved);
-        var replacements = BuildPlaceholders(resolved, account, nativesDir, classpath);
+        var replacements = BuildPlaceholders(resolved, account, launchUuid, nativesDir, classpath);
         var jvmArgs = BuildJvmArguments(resolved, replacements, nativesDir);
         var gameArgs = BuildGameArguments(resolved, replacements);
 
@@ -187,8 +208,8 @@ public sealed class LaunchService
         return string.Join(";", entries);
     }
 
-    private Dictionary<string, string> BuildPlaceholders(ResolvedVersion version, Account account, string nativesDir,
-        string classpath)
+    private Dictionary<string, string> BuildPlaceholders(ResolvedVersion version, Account account, string launchUuid,
+        string nativesDir, string classpath)
     {
         return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -197,12 +218,12 @@ public sealed class LaunchService
             ["game_directory"] = _versions.MinecraftDirectory,
             ["assets_root"] = _versions.AssetsPath,
             ["assets_index_name"] = version.AssetsId,
-            ["auth_uuid"] = account.Uuid.Replace("-", ""),
+            ["auth_uuid"] = launchUuid.Replace("-", ""),
             ["auth_access_token"] = account.IsMicrosoft
                 ? SecretProtector.Unprotect(account.ProtectedAccessToken)
                 : "0",
             ["auth_session"] = account.IsMicrosoft
-                ? "token:" + SecretProtector.Unprotect(account.ProtectedAccessToken) + ":" + account.Uuid
+                ? "token:" + SecretProtector.Unprotect(account.ProtectedAccessToken) + ":" + launchUuid
                 : "-",
             ["user_type"] = account.IsMicrosoft ? "msa" : "legacy",
             ["user_properties"] = "{}",

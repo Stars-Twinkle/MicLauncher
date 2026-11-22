@@ -14,50 +14,69 @@ public sealed class SkinService
 {
     private readonly string _cacheDir = Path.Combine(ConfigService.CacheDirectory, "skins");
 
-    public async Task LoadAvatarAsync(Account account)
+    public async Task<bool> LoadAvatarAsync(Account account)
     {
         try
         {
-            if (account.IsMicrosoft && !string.IsNullOrWhiteSpace(account.SkinUrl))
+            var bytes = await GetSkinBytesAsync(account);
+            if (bytes is not null)
             {
-                var bytes = await GetSkinBytesAsync(account).ConfigureAwait(false);
-                if (bytes is not null)
+                var face = BuildFace(bytes);
+                if (face is not null)
                 {
-                    var face = BuildFace(bytes);
-                    if (face is not null)
-                    {
-                        account.Avatar = await CreateBitmapImageAsync(face);
-                        return;
-                    }
+                    // BitmapImage must be created on the UI thread; keep all
+                    // continuations on the caller's UI context.
+                    account.Avatar = await CreateBitmapImageAsync(face);
+                    return true;
                 }
             }
 
             account.Avatar = await CreateBitmapImageAsync(BuildDefaultFace(account.Name));
+            return false;
         }
         catch (Exception ex)
         {
             Log.Warn("加载皮肤头像失败", ex);
             try { account.Avatar = await CreateBitmapImageAsync(BuildDefaultFace(account.Name)); }
             catch { }
+            return false;
         }
+    }
+
+    public async Task<bool> RefreshAvatarAsync(Account account)
+    {
+        try
+        {
+            var file = Path.Combine(_cacheDir, account.Id + ".png");
+            if (File.Exists(file)) File.Delete(file);
+        }
+        catch { }
+        return await LoadAvatarAsync(account);
     }
 
     private async Task<byte[]?> GetSkinBytesAsync(Account account)
     {
+        // Offline accounts can use a local PNG without touching the network.
+        if (!account.IsMicrosoft && !string.IsNullOrWhiteSpace(account.SkinPath) &&
+            File.Exists(account.SkinPath))
+            return await File.ReadAllBytesAsync(account.SkinPath);
+
+        if (!account.IsMicrosoft || string.IsNullOrWhiteSpace(account.SkinUrl)) return null;
+
         Directory.CreateDirectory(_cacheDir);
         var file = Path.Combine(_cacheDir, account.Id + ".png");
         if (File.Exists(file) && DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < TimeSpan.FromDays(1))
-            return await File.ReadAllBytesAsync(file).ConfigureAwait(false);
+            return await File.ReadAllBytesAsync(file);
 
         try
         {
-            var bytes = await HttpService.Client.GetByteArrayAsync(account.SkinUrl).ConfigureAwait(false);
-            await File.WriteAllBytesAsync(file, bytes).ConfigureAwait(false);
+            var bytes = await HttpService.Client.GetByteArrayAsync(account.SkinUrl);
+            await File.WriteAllBytesAsync(file, bytes);
             return bytes;
         }
         catch
         {
-            return File.Exists(file) ? await File.ReadAllBytesAsync(file).ConfigureAwait(false) : null;
+            return File.Exists(file) ? await File.ReadAllBytesAsync(file) : null;
         }
     }
 

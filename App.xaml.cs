@@ -11,6 +11,7 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        ClientIdCatalog.Load();
         State = new AppState();
         UnhandledException += (_, e) =>
         {
