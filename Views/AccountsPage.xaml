@@ -36,16 +36,14 @@
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Grid Width="20" Height="20" HorizontalAlignment="Right" VerticalAlignment="Top">
-                            <Rectangle Width="8" Height="8" Fill="#FFF25022" HorizontalAlignment="Left"
-                                       VerticalAlignment="Top"/>
-                            <Rectangle Width="8" Height="8" Fill="#FF7FBA00" HorizontalAlignment="Right"
-                                       VerticalAlignment="Top"/>
-                            <Rectangle Width="8" Height="8" Fill="#FF00A4EF" HorizontalAlignment="Left"
-                                       VerticalAlignment="Bottom"/>
-                            <Rectangle Width="8" Height="8" Fill="#FFFFB900" HorizontalAlignment="Right"
-                                       VerticalAlignment="Bottom"/>
-                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="9" HorizontalAlignment="Left"
+                                    VerticalAlignment="Top">
+                            <Image Source="ms-appx:///Assets/microsoft-white.png" Height="26"
+                                   Stretch="Uniform" VerticalAlignment="Center"/>
+                            <Border Width="1" Height="28" Background="#BFFFFFFF" Margin="3,0"/>
+                            <Image Source="ms-appx:///Assets/xbox.png" Height="28"
+                                   Stretch="Uniform" VerticalAlignment="Center"/>
+                        </StackPanel>
 
                         <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="6">
                             <TextBlock Text="正版登录" FontSize="22" FontWeight="SemiBold"
