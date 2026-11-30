@@ -404,7 +404,8 @@
             </Border>
         </Grid>
 
-        <Grid x:Name="CommunityDetailView" Grid.Row="2" Visibility="Collapsed" RowSpacing="10">
+        <Grid x:Name="CommunityDetailView" Grid.Row="2" Visibility="Collapsed" RowSpacing="10"
+              Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
             <Grid.Transitions>
                 <TransitionCollection>
                     <EntranceThemeTransition FromVerticalOffset="24"/>
