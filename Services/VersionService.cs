@@ -759,9 +759,7 @@ public sealed class VersionService
     private async Task<InstalledVersion> ImportCurseForgeAsync(string packPath,
         IProgress<InstallProgress>? progress, CancellationToken ct)
     {
-        var apiKey = _config.Settings.CurseForgeApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey))
-            throw new InvalidOperationException("导入 CurseForge 整合包需要先在设置中填写 CurseForge API Key。");
+        var apiKey = CurseForgeCredentials.ApiKey;
 
         var reporter = new ProgressReporter(progress);
         reporter.Report("读取整合包", "正在解析 CurseForge manifest.json…", 0.01, 0, 0);

@@ -111,20 +111,6 @@
                         <NumberBox x:Name="ThreadsBox" Grid.Column="1" Width="140" Minimum="4" Maximum="64"
                                    SmallChange="1" SpinButtonPlacementMode="Inline" ValueChanged="ThreadsBox_ValueChanged"/>
                     </Grid>
-                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="16,0"/>
-                    <Grid Padding="16,14" ColumnSpacing="18">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="CurseForge API Key" Style="{StaticResource SettingTitleStyle}"/>
-                            <TextBlock Text="仅保存在本机；留空时社区内容只能使用 Modrinth。"
-                                       Style="{StaticResource SettingDescriptionStyle}"/>
-                        </StackPanel>
-                        <PasswordBox x:Name="CurseForgeKeyBox" Grid.Column="1" Width="330" FontSize="11.5"
-                                     PlaceholderText="CurseForge API Key" LostFocus="CurseForgeKey_LostFocus"/>
-                    </Grid>
                 </StackPanel>
             </Border>
 

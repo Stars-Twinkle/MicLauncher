@@ -146,9 +146,7 @@ public sealed class CommunityService
     private static async Task<List<CommunityItem>> SearchCurseForgeAsync(string type, string query,
         string? gameVersion, string? loader, CancellationToken ct)
     {
-        var apiKey = App.State.Settings.CurseForgeApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey))
-            throw new InvalidOperationException("未设置 CurseForge API Key。请先在设置中填写，或改用 Modrinth 源。");
+        var apiKey = CurseForgeCredentials.ApiKey;
         var classId = type switch
         {
             "modpack" => 4471,
@@ -303,8 +301,7 @@ public sealed class CommunityService
                 {
                     if (file.Source == "curseforge")
                     {
-                        var apiKey = App.State.Settings.CurseForgeApiKey;
-                        if (!string.IsNullOrWhiteSpace(apiKey))
+                        var apiKey = CurseForgeCredentials.ApiKey;
                         {
                             using var request = new HttpRequestMessage(HttpMethod.Get,
                                 $"https://api.curseforge.com/v1/mods/{dep.ProjectId}");
@@ -339,10 +336,8 @@ public sealed class CommunityService
     private static async Task<List<CommunityFile>> GetCurseForgeFilesAsync(CommunityItem item, string? gameVersion,
         string? loader, CancellationToken ct)
     {
-        var apiKey = App.State.Settings.CurseForgeApiKey;
-        if (string.IsNullOrWhiteSpace(apiKey))
-            throw new InvalidOperationException("未设置 CurseForge API Key。");
-        var url = $"https://api.curseforge.com/v1/mods/{item.Id}/files?pageSize=20";
+        var apiKey = CurseForgeCredentials.ApiKey;
+        var url = $"https://api.curseforge.com/v1/mods/{item.Id}/files?pageSize=50";
         if (!string.IsNullOrWhiteSpace(gameVersion)) url += "&gameVersion=" + Uri.EscapeDataString(gameVersion);
         var loaderType = LoaderType(loader);
         if (loaderType > 0) url += "&modLoaderType=" + loaderType;
