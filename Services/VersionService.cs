@@ -746,6 +746,7 @@ public sealed class VersionService
             var folder = Path.GetFileName(dir);
             var installingMarker = Path.Combine(dir, ".mic-installing");
             var completeMarker = Path.Combine(dir, ".mic-complete");
+            if (File.Exists(Path.Combine(dir, ".mic-hidden"))) continue;
             if (File.Exists(installingMarker) && !File.Exists(completeMarker))
             {
                 Log.Info($"跳过未完成的版本：{folder}");
@@ -768,29 +769,33 @@ public sealed class VersionService
                 var type = GetString(root, "type") ?? "release";
                 var inherits = GetString(root, "inheritsFrom") ?? "";
                 var mainClass = GetString(root, "mainClass") ?? "";
-                var loader = "原版";
-                if (id.StartsWith("fabric", StringComparison.OrdinalIgnoreCase) ||
-                    mainClass.Contains("fabric", StringComparison.OrdinalIgnoreCase) ||
-                    inherits.StartsWith("fabric", StringComparison.OrdinalIgnoreCase)) loader = "Fabric";
-                else if (id.StartsWith("quilt", StringComparison.OrdinalIgnoreCase) ||
-                         mainClass.Contains("quilt", StringComparison.OrdinalIgnoreCase)) loader = "Quilt";
-                else if (id.Contains("neoforge", StringComparison.OrdinalIgnoreCase) ||
-                         mainClass.Contains("neoforge", StringComparison.OrdinalIgnoreCase)) loader = "NeoForge";
-                else if (id.Contains("forge", StringComparison.OrdinalIgnoreCase) ||
-                         mainClass.Contains("forge", StringComparison.OrdinalIgnoreCase)) loader = "Forge";
+                var explicitLoader = GetString(root, "micLoader");
+                var loader = explicitLoader ?? "原版";
+                if (explicitLoader is null)
+                {
+                    if (id.StartsWith("fabric", StringComparison.OrdinalIgnoreCase) ||
+                        mainClass.Contains("fabric", StringComparison.OrdinalIgnoreCase) ||
+                        inherits.StartsWith("fabric", StringComparison.OrdinalIgnoreCase)) loader = "Fabric";
+                    else if (id.StartsWith("quilt", StringComparison.OrdinalIgnoreCase) ||
+                             mainClass.Contains("quilt", StringComparison.OrdinalIgnoreCase)) loader = "Quilt";
+                    else if (id.Contains("neoforge", StringComparison.OrdinalIgnoreCase) ||
+                             mainClass.Contains("neoforge", StringComparison.OrdinalIgnoreCase)) loader = "NeoForge";
+                    else if (id.Contains("forge", StringComparison.OrdinalIgnoreCase) ||
+                             mainClass.Contains("forge", StringComparison.OrdinalIgnoreCase)) loader = "Forge";
+                }
 
                 DateTime? release = null;
                 if (root.TryGetProperty("releaseTime", out var rt) && rt.TryGetDateTime(out var dt)) release = dt;
-                var display = loader switch
-                {
-                    "Fabric" => $"Fabric · {inherits}",
-                    "Quilt" => $"Quilt · {inherits}",
-                    _ => id
-                };
-                var jarPath = Path.Combine(dir, folder + ".jar");
-                if (!File.Exists(jarPath) && !string.IsNullOrWhiteSpace(inherits))
-                    jarPath = Path.Combine(VersionsDirectory, inherits, inherits + ".jar");
-                if (!File.Exists(jarPath))
+                var display = explicitLoader is not null
+                    ? id
+                    : loader switch
+                    {
+                        "Fabric" => $"Fabric · {inherits}",
+                        "Quilt" => $"Quilt · {inherits}",
+                        _ => id
+                    };
+                var jarPath = FindVersionJar(folder);
+                if (jarPath is null)
                 {
                     Log.Info($"跳过缺少客户端 JAR 的版本：{folder}");
                     continue;
@@ -888,7 +893,8 @@ public sealed class VersionService
         {
             Id = top.Detail.Id,
             Type = primary.Type,
-            MainClass = primary.MainClass,
+            MainClass = detailList.Select(x => x.MainClass)
+                .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) ?? "",
             JarId = jarId,
             VersionDirectory = Path.Combine(VersionsDirectory, top.Folder),
             ClientJar = Path.Combine(VersionsDirectory, jarId, jarId + ".jar"),
@@ -1028,6 +1034,63 @@ public sealed class VersionService
         if (failed.Count > 0)
             throw new AggregateException("部分游戏文件下载失败，请检查网络后重试。", failed);
         reporter.ReportStage(stage, tasks.Count, tasks.Count, total, total, from, to);
+    }
+
+    private string? FindVersionJar(string id, int depth = 0)
+    {
+        if (depth > 10) return null;
+        var dir = Path.Combine(VersionsDirectory, id);
+        var own = Path.Combine(dir, id + ".jar");
+        if (File.Exists(own)) return own;
+        var jsonPath = Path.Combine(dir, id + ".json");
+        if (!File.Exists(jsonPath)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+            var parent = GetString(doc.RootElement, "inheritsFrom") ?? "";
+            return string.IsNullOrWhiteSpace(parent) ? null : FindVersionJar(parent, depth + 1);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<InstalledVersion> CreateAliasAsync(InstalledVersion source, string displayName,
+        string loader, string loaderVersion, CancellationToken ct = default)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var id = new string(displayName.Trim().Where(c => !invalid.Contains(c)).ToArray()).Trim();
+        if (string.IsNullOrWhiteSpace(id) || id is "." or "..")
+            throw new InvalidOperationException("版本名称无效。");
+        if (id.Length > 64) id = id[..64];
+        if (id.Equals(source.Id, StringComparison.OrdinalIgnoreCase)) return source;
+
+        var dir = Path.Combine(VersionsDirectory, id);
+        if (Directory.Exists(dir))
+            throw new InvalidOperationException($"版本名称“{id}”已经存在。");
+        Directory.CreateDirectory(dir);
+        var wrapper = JsonSerializer.Serialize(new
+        {
+            id,
+            inheritsFrom = source.Id,
+            type = source.Type,
+            releaseTime = DateTime.UtcNow,
+            time = DateTime.UtcNow,
+            micLoader = loader,
+            micLoaderVersion = loaderVersion
+        }, new JsonSerializerOptions { WriteIndented = true });
+        await File.WriteAllTextAsync(Path.Combine(dir, id + ".json"), wrapper, Encoding.UTF8, ct)
+            .ConfigureAwait(false);
+        File.WriteAllText(Path.Combine(dir, ".mic-complete"), DateTime.UtcNow.ToString("O"));
+        try { File.WriteAllText(Path.Combine(VersionsDirectory, source.Id, ".mic-hidden"), ""); } catch { }
+
+        return (await ScanInstalledAsync(ct).ConfigureAwait(false)).FirstOrDefault(x => x.Id == id)
+               ?? new InstalledVersion
+               {
+                   Id = id, DisplayName = id, Loader = loader, InheritsFrom = source.Id,
+                   VersionJson = Path.Combine(dir, id + ".json"), VersionJar = FindVersionJar(id) ?? ""
+               };
     }
 
     private static void MarkInstalling(string versionDir)

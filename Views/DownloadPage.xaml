@@ -219,6 +219,8 @@
                                     <ComboBox x:Name="LoaderVersionCombo" HorizontalAlignment="Stretch"
                                               Visibility="Collapsed" PlaceholderText="获取加载器版本…"
                                               SelectionChanged="LoaderVersionCombo_SelectionChanged"/>
+                                    <TextBox x:Name="VersionNameBox" HorizontalAlignment="Stretch"
+                                             Header="版本名称" PlaceholderText="安装后显示的名称"/>
                                 </StackPanel>
 
                                 <TextBlock x:Name="DetailNote" Margin="0,12,0,0" Style="{StaticResource MutedTextStyle}"

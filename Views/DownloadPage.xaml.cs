@@ -211,6 +211,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             DetailSize.Text = FormatBytes(EstimateSize(detail));
             DetailNote.Text = "选择加载器后，会在同一次安装中补齐原版、加载器和运行库，不单独下载加载器。";
             await RefreshLoaderOptionsAsync(summary.Id, cts.Token);
+            UpdateSuggestedVersionName();
             UpdateInstallButton();
         }
         catch (OperationCanceledException)
@@ -278,6 +279,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 ? "该版本没有可用的加载器"
                 : "选择加载器版本";
             _loaderKey = gameVersion + "|" + _loaderKind;
+            UpdateSuggestedVersionName();
             UpdateInstallButton();
         }
         catch (Exception ex)
@@ -361,6 +363,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         _detailCts?.Cancel();
         _detailCts = new CancellationTokenSource();
         await RefreshLoaderOptionsAsync(_selected.Id, _detailCts.Token);
+        UpdateSuggestedVersionName();
         UpdateInstallButton();
     }
 
@@ -380,8 +383,24 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         if (index >= 0 && index < _loaderOptions.Count)
         {
             _selectedLoader = _loaderOptions[index];
+            UpdateSuggestedVersionName();
             UpdateInstallButton();
         }
+    }
+
+    private void UpdateSuggestedVersionName()
+    {
+        if (_selected is null) return;
+        var version = _selectedLoader?.Version ?? "";
+        var suffix = _loaderKind switch
+        {
+            "fabric" => $"-Fabric_{version}",
+            "quilt" => $"-Quilt_{version}",
+            "forge" => $"-Forge_{version}",
+            "neoforge" => $"-NeoForge_{version}",
+            _ => ""
+        };
+        VersionNameBox.Text = _selected.Id + suffix;
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
@@ -460,6 +479,28 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 default:
                     await _state.Versions.InstallVanillaAsync(_selected, progress, ct);
                     break;
+            }
+
+            var source = installed
+                         ?? _state.InstalledVersions.FirstOrDefault(x =>
+                             x.Id.Equals(_selected.Id, StringComparison.OrdinalIgnoreCase))
+                         ?? (await _state.Versions.ScanInstalledAsync())
+                         .FirstOrDefault(x => x.Id.Equals(_selected.Id, StringComparison.OrdinalIgnoreCase));
+            var customName = VersionNameBox.Text.Trim();
+            if (source is not null && !string.IsNullOrWhiteSpace(customName) &&
+                !customName.Equals(source.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    installed = await _state.Versions.CreateAliasAsync(source, customName,
+                        string.IsNullOrWhiteSpace(loaderLabel) ? "原版" : loaderLabel,
+                        _selectedLoader?.Version ?? "");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("创建自定义版本名称失败", ex);
+                    _shell.Toast("版本名称未应用", ex.Message, ToastKind.Info);
+                }
             }
 
             _state.Settings.SelectedVersionId = installed?.Id ?? _selected.Id;
