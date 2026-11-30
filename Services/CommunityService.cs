@@ -90,19 +90,28 @@ public sealed class CommunityService
     private static readonly HttpClient Client = HttpService.Client;
 
     public async Task<List<CommunityItem>> SearchAsync(string source, string type, string query,
-        string? gameVersion, string? loader, CancellationToken ct = default)
+        string? gameVersion, string? loader, int offset = 0, int limit = 50, CancellationToken ct = default)
         => source == "curseforge"
-            ? await SearchCurseForgeAsync(type, query, gameVersion, loader, ct).ConfigureAwait(false)
-            : await SearchModrinthAsync(type, query, gameVersion, loader, ct).ConfigureAwait(false);
+            ? await SearchCurseForgeAsync(type, query, gameVersion, loader, offset, limit, ct).ConfigureAwait(false)
+            : await SearchModrinthAsync(type, query, gameVersion, loader, offset, limit, ct).ConfigureAwait(false);
+
+    private static bool IsMajorVersion(string? value)
+        => !string.IsNullOrWhiteSpace(value) && value.Count(c => c == '.') == 1;
+
+    private static bool MatchesMajor(IEnumerable<string> versions, string major)
+        => versions.Any(x => x.Equals(major, StringComparison.OrdinalIgnoreCase) ||
+                             x.StartsWith(major + ".", StringComparison.OrdinalIgnoreCase));
 
     private static async Task<List<CommunityItem>> SearchModrinthAsync(string type, string query,
-        string? gameVersion, string? loader, CancellationToken ct)
+        string? gameVersion, string? loader, int offset, int limit, CancellationToken ct)
     {
         var facet = new List<List<string>> { new() { "project_type:" + type } };
-        if (!string.IsNullOrWhiteSpace(gameVersion)) facet.Add(new() { "versions:" + gameVersion });
+        var majorFilter = IsMajorVersion(gameVersion);
+        if (!string.IsNullOrWhiteSpace(gameVersion) && !majorFilter) facet.Add(new() { "versions:" + gameVersion });
         if (!string.IsNullOrWhiteSpace(loader) && type is "mod" or "modpack")
             facet.Add(new() { "categories:" + loader });
-        var url = "https://api.modrinth.com/v2/search?limit=50&query=" + Uri.EscapeDataString(query ?? "") +
+        var url = $"https://api.modrinth.com/v2/search?limit={limit}&offset={offset}&query=" +
+                  Uri.EscapeDataString(query ?? "") +
                   "&facets=" + Uri.EscapeDataString(JsonSerializer.Serialize(facet));
         using var doc = JsonDocument.Parse(await Client.GetStringAsync(url, ct).ConfigureAwait(false));
         var result = new List<CommunityItem>();
@@ -115,6 +124,7 @@ public sealed class CommunityService
             var tags = categories.Where(x => !IsLoader(x)).Select(LocalizeTag)
                 .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().Take(6).ToList();
             var versions = ReadStrings(hit, "versions");
+            if (majorFilter && !MatchesMajor(versions, gameVersion!)) continue;
             var slug = Get(hit, "slug");
             var modrinthType = type switch
             {
@@ -144,7 +154,7 @@ public sealed class CommunityService
     }
 
     private static async Task<List<CommunityItem>> SearchCurseForgeAsync(string type, string query,
-        string? gameVersion, string? loader, CancellationToken ct)
+        string? gameVersion, string? loader, int offset, int limit, CancellationToken ct)
     {
         var apiKey = CurseForgeCredentials.ApiKey;
         var classId = type switch
@@ -155,9 +165,10 @@ public sealed class CommunityService
             "datapack" => 6945,
             _ => 6
         };
-        var url = $"https://api.curseforge.com/v1/mods/search?gameId=432&classId={classId}&index=0&pageSize=50" +
+        var majorFilter = IsMajorVersion(gameVersion);
+        var url = $"https://api.curseforge.com/v1/mods/search?gameId=432&classId={classId}&index={offset}&pageSize={Math.Min(limit, 50)}" +
                   "&searchFilter=" + Uri.EscapeDataString(query ?? "");
-        if (!string.IsNullOrWhiteSpace(gameVersion))
+        if (!string.IsNullOrWhiteSpace(gameVersion) && !majorFilter)
             url += "&gameVersion=" + Uri.EscapeDataString(gameVersion);
         var loaderType = LoaderType(loader);
         if (loaderType > 0) url += "&modLoaderType=" + loaderType;
@@ -205,6 +216,7 @@ public sealed class CommunityService
                     if (!string.IsNullOrWhiteSpace(version) && !versions.Contains(version)) versions.Add(version);
                 }
             }
+            if (majorFilter && !MatchesMajor(versions, gameVersion!)) continue;
             var pageUrl = "";
             if (hit.TryGetProperty("links", out var links) && links.ValueKind == JsonValueKind.Object)
                 pageUrl = Get(links, "websiteUrl");
@@ -234,7 +246,8 @@ public sealed class CommunityService
             .ConfigureAwait(false);
         var url = $"https://api.modrinth.com/v2/project/{Uri.EscapeDataString(item.Id)}/version";
         var query = new List<string>();
-        if (!string.IsNullOrWhiteSpace(gameVersion))
+        var majorFilter = IsMajorVersion(gameVersion);
+        if (!string.IsNullOrWhiteSpace(gameVersion) && !majorFilter)
             query.Add("game_versions=" + Uri.EscapeDataString($"[\"{gameVersion}\"]"));
         if (!string.IsNullOrWhiteSpace(loader))
             query.Add("loaders=" + Uri.EscapeDataString($"[\"{loader}\"]"));
@@ -247,6 +260,7 @@ public sealed class CommunityService
             var gameVersions = new List<string>();
             if (version.TryGetProperty("game_versions", out var gv) && gv.ValueKind == JsonValueKind.Array)
                 gameVersions.AddRange(gv.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
+            if (majorFilter && !MatchesMajor(gameVersions, gameVersion!)) continue;
             var loaders = new List<string>();
             if (version.TryGetProperty("loaders", out var ld) && ld.ValueKind == JsonValueKind.Array)
                 loaders.AddRange(ld.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
@@ -337,20 +351,27 @@ public sealed class CommunityService
         string? loader, CancellationToken ct)
     {
         var apiKey = CurseForgeCredentials.ApiKey;
-        var url = $"https://api.curseforge.com/v1/mods/{item.Id}/files?pageSize=50";
-        if (!string.IsNullOrWhiteSpace(gameVersion)) url += "&gameVersion=" + Uri.EscapeDataString(gameVersion);
+        var majorFilter = IsMajorVersion(gameVersion);
         var loaderType = LoaderType(loader);
-        if (loaderType > 0) url += "&modLoaderType=" + loaderType;
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.Add("x-api-key", apiKey);
-        using var response = await Client.SendAsync(request, ct).ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException($"CurseForge 请求失败：{(int)response.StatusCode}");
-        using var doc = JsonDocument.Parse(body);
         var result = new List<CommunityFile>();
-        if (doc.RootElement.TryGetProperty("data", out var data))
+        var index = 0;
+        while (true)
         {
+            var url = $"https://api.curseforge.com/v1/mods/{item.Id}/files?pageSize=50&index={index}";
+            if (!string.IsNullOrWhiteSpace(gameVersion) && !majorFilter)
+                url += "&gameVersion=" + Uri.EscapeDataString(gameVersion);
+            if (loaderType > 0) url += "&modLoaderType=" + loaderType;
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Add("x-api-key", apiKey);
+            using var response = await Client.SendAsync(request, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException($"CurseForge 请求失败：{(int)response.StatusCode}");
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("data", out var data) ||
+                data.ValueKind != JsonValueKind.Array) break;
+            var count = data.GetArrayLength();
+            if (count == 0) break;
             foreach (var file in data.EnumerateArray())
             {
                 var fileName = Get(file, "fileName");
@@ -363,6 +384,7 @@ public sealed class CommunityService
                 var gameVersions = new List<string>();
                 if (file.TryGetProperty("gameVersions", out var gv) && gv.ValueKind == JsonValueKind.Array)
                     gameVersions.AddRange(gv.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
+                if (majorFilter && !MatchesMajor(gameVersions, gameVersion!)) continue;
                 var dependencies = new List<CommunityDependency>();
                 if (file.TryGetProperty("dependencies", out var deps) && deps.ValueKind == JsonValueKind.Array)
                 {
@@ -385,6 +407,9 @@ public sealed class CommunityService
                     ReleaseType = GetInt(file, "releaseType") switch { 2 => "beta", 3 => "alpha", _ => "release" }
                 });
             }
+            if (count < 50) break;
+            index += count;
+            if (index > 2000) break;
         }
         return result;
     }

@@ -300,6 +300,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
@@ -346,7 +347,8 @@
                            VerticalAlignment="Top" Margin="0,12,0,0"/>
                 <ScrollViewer x:Name="CommunityScroll" Grid.Row="2" Visibility="Collapsed"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                              HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
+                              HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch"
+                              SizeChanged="CommunityScroll_SizeChanged">
                     <Grid x:Name="CommunityCardsGrid" ColumnSpacing="12" HorizontalAlignment="Stretch">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -372,6 +374,9 @@
                         </ItemsControl>
                     </Grid>
                 </ScrollViewer>
+                <Button x:Name="CommunityMoreButton" Grid.Row="3" Content="加载更多"
+                        HorizontalAlignment="Center" Margin="0,4,0,0" FontSize="11"
+                        Visibility="Collapsed" Click="CommunityMore_Click"/>
             </Grid>
 
             <Border Grid.Column="1" Style="{StaticResource CardStyle}" Padding="18" Visibility="Collapsed">

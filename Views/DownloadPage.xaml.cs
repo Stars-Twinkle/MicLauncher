@@ -46,6 +46,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private CancellationTokenSource? _dependencyCts;
     private string _communityGameVersion = "";
     private string _detailVersion = "";
+    private int _communityOffset;
+    private const int CommunityPageSize = 50;
+    private bool _communityHasMore;
 
     public DownloadPage()
     {
@@ -522,7 +525,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             var game = _communityGameVersion;
             var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
             var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
-                string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader);
+                string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader,
+                0, CommunityPageSize);
             // A search can finish after the user opened a project; never throw
             // the list back over the full-width project page.
             if (CommunityDetailView.Visibility == Visibility.Visible) return;
@@ -539,11 +543,13 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             CommunityView.Visibility = Visibility.Visible;
             DetailVersionBar.Children.Clear();
             foreach (var item in items) _communityItems.Add(item);
-            CommunityLeft.ItemsSource = items.Where((_, index) => index % 2 == 0).ToList();
-            CommunityRight.ItemsSource = items.Where((_, index) => index % 2 == 1).ToList();
-            CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"共 {items.Count} 个结果";
+            _communityOffset = items.Count;
+            _communityHasMore = items.Count >= CommunityPageSize;
+            RenderCommunityCards();
+            CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"已加载 {_communityItems.Count} 个结果";
             CommunityStatus.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             CommunityScroll.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            CommunityMoreButton.Visibility = _communityHasMore ? Visibility.Visible : Visibility.Collapsed;
             if (items.Count == 0)
             {
                 CommunityDetailName.Text = "选择一个项目";
@@ -562,6 +568,50 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         finally
         {
             CommunitySearchButton.IsEnabled = true;
+        }
+    }
+
+    private void RenderCommunityCards()
+    {
+        CommunityLeft.ItemsSource = _communityItems.Where((_, index) => index % 2 == 0).ToList();
+        CommunityRight.ItemsSource = _communityItems.Where((_, index) => index % 2 == 1).ToList();
+    }
+
+    private void CommunityScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (CommunityScroll.ActualWidth <= 0) return;
+        CommunityCardsGrid.Width = Math.Max(0, CommunityScroll.ActualWidth - 18);
+    }
+
+    private async void CommunityMore_Click(object sender, RoutedEventArgs e)
+    {
+        if (CommunityView.Visibility != Visibility.Visible) return;
+        CommunityMoreButton.IsEnabled = false;
+        try
+        {
+            var source = (CommunitySourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "modrinth";
+            var type = (CommunityTypeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "mod";
+            var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+            var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
+                string.IsNullOrWhiteSpace(_communityGameVersion) ? null : _communityGameVersion,
+                string.IsNullOrWhiteSpace(loader) ? null : loader, _communityOffset, CommunityPageSize);
+            foreach (var item in items.Where(x => _communityItems.All(y => y.Id != x.Id)))
+                _communityItems.Add(item);
+            _communityOffset += items.Count;
+            _communityHasMore = items.Count >= CommunityPageSize;
+            RenderCommunityCards();
+            CommunityStatus.Text = $"已加载 {_communityItems.Count} 个结果";
+            CommunityStatus.Visibility = Visibility.Collapsed;
+            CommunityMoreButton.Visibility = _communityHasMore ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("加载更多社区内容失败", ex);
+            _shell.Toast("加载更多失败", ex.Message, ToastKind.Error);
+        }
+        finally
+        {
+            CommunityMoreButton.IsEnabled = true;
         }
     }
 
