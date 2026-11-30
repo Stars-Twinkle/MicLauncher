@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using MicLauncher.Models;
 using MicLauncher.Services;
 
@@ -52,7 +53,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         VersionList.ItemsSource = _rows;
         FilterCombo.SelectedIndex = 0;
         LoaderKindCombo.SelectedIndex = 0;
-        CommunityList.ItemsSource = _communityItems;
         RefreshCommunityFilters();
     }
 
@@ -429,6 +429,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         PageSubtitle.Text = community
             ? "从 Modrinth 或 CurseForge 下载 Mod、整合包、数据包、资源包与光影。"
             : "选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。";
+        AnimateIn(community ? CommunityView : VanillaContent);
         if (community && _communityItems.Count == 0) await SearchCommunityAsync();
     }
 
@@ -499,7 +500,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         CommunitySearchButton.IsEnabled = false;
         CommunityStatus.Visibility = Visibility.Visible;
         CommunityStatus.Text = "正在搜索…";
-        CommunityList.Visibility = Visibility.Collapsed;
+        CommunityScroll.Visibility = Visibility.Collapsed;
         try
         {
             var source = (CommunitySourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "modrinth";
@@ -524,10 +525,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             CommunityView.Visibility = Visibility.Visible;
             DetailVersionBar.Children.Clear();
             foreach (var item in items) _communityItems.Add(item);
+            CommunityLeft.ItemsSource = items.Where((_, index) => index % 2 == 0).ToList();
+            CommunityRight.ItemsSource = items.Where((_, index) => index % 2 == 1).ToList();
             CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"共 {items.Count} 个结果";
             CommunityStatus.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            CommunityList.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            CommunityList.SelectedIndex = -1;
+            CommunityScroll.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (items.Count == 0)
             {
                 CommunityDetailName.Text = "选择一个项目";
@@ -556,9 +558,14 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         CommunitySearch_Click(sender, new RoutedEventArgs());
     }
 
-    private async void CommunityList_ItemClick(object sender, ItemClickEventArgs e)
+    private async void CommunityCard_Click(object sender, RoutedEventArgs e)
     {
-        if (e.ClickedItem is not CommunityItem item) return;
+        if ((sender as FrameworkElement)?.Tag is not CommunityItem item) return;
+        await OpenCommunityProjectAsync(item);
+    }
+
+    private async Task OpenCommunityProjectAsync(CommunityItem item)
+    {
         _communitySelected = item;
         CommunityDetailName.Text = item.Name;
         CommunityDetailMeta.Text = item.Meta + "  ·  " + item.Author;
@@ -578,6 +585,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         DetailProjectButton.IsEnabled = !string.IsNullOrWhiteSpace(item.PageUrl);
         CommunityView.Visibility = Visibility.Collapsed;
         CommunityDetailView.Visibility = Visibility.Visible;
+        AnimateIn(CommunityDetailView);
         await LoadCommunityFilesAsync(item);
     }
 
@@ -585,6 +593,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     {
         CommunityDetailView.Visibility = Visibility.Collapsed;
         CommunityView.Visibility = Visibility.Visible;
+        AnimateIn(CommunityView);
         DetailFileList.SelectedIndex = -1;
         DetailFilesSource.Source = null;
         DetailVersionBar.Children.Clear();
@@ -613,6 +622,31 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         package.SetText(_communitySelected.Name);
         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
         _shell.Toast("已复制", _communitySelected.Name, ToastKind.Success);
+    }
+
+    private static void AnimateIn(FrameworkElement element)
+    {
+        element.Opacity = 0;
+        var transform = element.RenderTransform as TranslateTransform ?? new TranslateTransform();
+        element.RenderTransform = transform;
+        var storyboard = new Storyboard();
+        var fade = new DoubleAnimation
+        {
+            From = 0, To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(fade, element);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var slide = new DoubleAnimation
+        {
+            From = 18, To = 0, Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(slide, transform);
+        Storyboard.SetTargetProperty(slide, "X");
+        storyboard.Children.Add(fade);
+        storyboard.Children.Add(slide);
+        storyboard.Begin();
     }
 
     private static void OpenUrl(string url)
