@@ -408,7 +408,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         VersionNameBox.Text = _selected.Id + suffix;
     }
 
-    private void DownloadModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private async void DownloadModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         var community = sender.SelectedItem == sender.Items[1];
         VanillaContent.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
@@ -420,9 +420,18 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         PageSubtitle.Text = community
             ? "从 Modrinth 或 CurseForge 下载 Mod、整合包、数据包、资源包与光影。"
             : "选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。";
+        if (community && _communityItems.Count == 0) await SearchCommunityAsync();
     }
 
-    private async void CommunitySearch_Click(object sender, RoutedEventArgs e)
+    private async void CommunityFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CommunityView.Visibility != Visibility.Visible) return;
+        await SearchCommunityAsync();
+    }
+
+    private async void CommunitySearch_Click(object sender, RoutedEventArgs e) => await SearchCommunityAsync();
+
+    private async Task SearchCommunityAsync()
     {
         CommunitySearchButton.IsEnabled = false;
         CommunityStatus.Visibility = Visibility.Visible;

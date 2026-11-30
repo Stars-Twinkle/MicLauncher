@@ -268,12 +268,12 @@
                     <TextBox x:Name="CommunitySearchBox" PlaceholderText="搜索社区内容…" FontSize="12"
                              KeyDown="CommunitySearchBox_KeyDown"/>
                     <ComboBox x:Name="CommunitySourceCombo" Grid.Column="1" MinWidth="116" SelectedIndex="0"
-                              VerticalAlignment="Center">
+                              VerticalAlignment="Center" SelectionChanged="CommunityFilter_SelectionChanged">
                         <ComboBoxItem Content="Modrinth" Tag="modrinth"/>
                         <ComboBoxItem Content="CurseForge" Tag="curseforge"/>
                     </ComboBox>
                     <ComboBox x:Name="CommunityTypeCombo" Grid.Column="2" MinWidth="106" SelectedIndex="0"
-                              VerticalAlignment="Center">
+                              VerticalAlignment="Center" SelectionChanged="CommunityFilter_SelectionChanged">
                         <ComboBoxItem Content="Mod" Tag="mod"/>
                         <ComboBoxItem Content="整合包" Tag="modpack"/>
                         <ComboBoxItem Content="数据包" Tag="datapack"/>
