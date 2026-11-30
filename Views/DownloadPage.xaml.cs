@@ -44,6 +44,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private CancellationTokenSource? _communityFilesCts;
     private CancellationTokenSource? _dependencyCts;
     private string _communityGameVersion = "";
+    private string _detailVersion = "";
 
     public DownloadPage()
     {
@@ -194,7 +195,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
 
         PreviewVersion.Text = summary.Id;
-        DetailTitle.Text = summary.Id;
+        VersionDetailTitle.Text = summary.Id;
         DetailDate.Text = summary.ReleaseTime.ToLocalTime().ToString("yyyy年M月d日");
         DetailId.Text = summary.Id;
         DetailSize.Text = "正在计算…";
@@ -350,7 +351,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private void ResetDetail()
     {
         PreviewVersion.Text = "—";
-        DetailTitle.Text = "选择一个版本";
+        VersionDetailTitle.Text = "选择一个版本";
         DetailDate.Text = "—";
         DetailSize.Text = "—";
         DetailId.Text = "—";
@@ -513,11 +514,18 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             CommunityFileCombo.ItemsSource = null;
             CommunityFileCombo.IsEnabled = false;
             CommunityDownloadButton.IsEnabled = false;
+            DetailDownloadButton.IsEnabled = false;
+            CommunityDependencyText.Text = "";
+            DetailDependencyText.Text = "";
+            CommunityDetailView.Visibility = Visibility.Collapsed;
+            CommunityView.Visibility = Visibility.Visible;
+            DetailFilesSource.Source = null;
+            DetailVersionBar.Children.Clear();
             foreach (var item in items) _communityItems.Add(item);
             CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"共 {items.Count} 个结果";
             CommunityStatus.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             CommunityList.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            CommunityList.SelectedIndex = items.Count > 0 ? 0 : -1;
+            CommunityList.SelectedIndex = -1;
             if (items.Count == 0)
             {
                 CommunityDetailName.Text = "选择一个项目";
@@ -546,18 +554,69 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         CommunitySearch_Click(sender, new RoutedEventArgs());
     }
 
-    private async void CommunityList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void CommunityList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        _communitySelected = CommunityList.SelectedItem as CommunityItem;
-        if (_communitySelected is null)
+        if (e.ClickedItem is not CommunityItem item) return;
+        _communitySelected = item;
+        CommunityDetailName.Text = item.Name;
+        CommunityDetailMeta.Text = item.Meta + "  ·  " + item.Author;
+        CommunityDetailDescription.Text = item.Description;
+        DetailTitle.Text = item.Name;
+        DetailIconLetter.Text = string.IsNullOrWhiteSpace(item.Name) ? "M" : item.Name[..1].ToUpperInvariant();
+        DetailMeta.Text = string.Join("  ·  ", new[]
         {
-            CommunityDownloadButton.IsEnabled = false;
-            return;
-        }
-        CommunityDetailName.Text = _communitySelected.Name;
-        CommunityDetailMeta.Text = _communitySelected.Meta + "  ·  " + _communitySelected.Author;
-        CommunityDetailDescription.Text = _communitySelected.Description;
-        await LoadCommunityFilesAsync(_communitySelected);
+            item.Compatibility, item.Downloads >= 1_000_000 ? $"{item.Downloads / 1_000_000d:0.0}M 下载" :
+                item.Downloads >= 1_000 ? $"{item.Downloads / 1_000d:0.0}K 下载" : $"{item.Downloads} 下载",
+            item.UpdatedText, item.SourceLabel
+        }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        DetailDescription.Text = item.Description;
+        DetailTags.ItemsSource = item.Tags;
+        DetailProjectButton.Content = item.Source == "curseforge" ? "转到 CurseForge" : "转到 Modrinth";
+        DetailProjectButton.Tag = item.PageUrl;
+        DetailProjectButton.IsEnabled = !string.IsNullOrWhiteSpace(item.PageUrl);
+        CommunityView.Visibility = Visibility.Collapsed;
+        CommunityDetailView.Visibility = Visibility.Visible;
+        await LoadCommunityFilesAsync(item);
+    }
+
+    private void CommunityBack_Click(object sender, RoutedEventArgs e)
+    {
+        CommunityDetailView.Visibility = Visibility.Collapsed;
+        CommunityView.Visibility = Visibility.Visible;
+        DetailFileList.SelectedIndex = -1;
+        DetailFilesSource.Source = null;
+        DetailVersionBar.Children.Clear();
+        _detailVersion = "";
+        _communityFile = null;
+        DetailDownloadButton.IsEnabled = false;
+        DetailDependencyText.Text = "";
+    }
+
+    private void DetailProject_Click(object sender, RoutedEventArgs e)
+    {
+        if (DetailProjectButton.Tag is string url && !string.IsNullOrWhiteSpace(url))
+            OpenUrl(url);
+    }
+
+    private void DetailWiki_Click(object sender, RoutedEventArgs e)
+    {
+        if (_communitySelected is null) return;
+        OpenUrl("https://search.mcmod.cn/s?key=" + Uri.EscapeDataString(_communitySelected.Name));
+    }
+
+    private void DetailCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_communitySelected is null) return;
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText(_communitySelected.Name);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        _shell.Toast("已复制", _communitySelected.Name, ToastKind.Success);
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch { }
     }
 
     private async Task LoadCommunityFilesAsync(CommunityItem item)
@@ -586,6 +645,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             CommunityFileText.Text = files.Count == 0
                 ? "没有找到与当前版本/加载器匹配的文件。"
                 : $"共 {files.Count} 个文件版本，请选择；不会自动选择最新版。";
+            DetailFileList.SelectedIndex = -1;
+            _detailVersion = "";
+            BuildDetailVersionChips(files);
+            BuildDetailGroups();
+            DetailStatus.Visibility = Visibility.Collapsed;
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -596,18 +660,91 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
     }
 
+    private void BuildDetailVersionChips(List<CommunityFile> files)
+    {
+        DetailVersionBar.Children.Clear();
+        var versions = files.SelectMany(x => x.GameVersions).Select(MajorVersion)
+            .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var values = new List<string> { "" };
+        values.AddRange(versions);
+        foreach (var value in values)
+        {
+            var selected = value == _detailVersion;
+            var button = new Button
+            {
+                Content = string.IsNullOrEmpty(value) ? "全部" : value,
+                Tag = value,
+                FontSize = 10.5,
+                Padding = new Thickness(9, 2, 9, 2),
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(0),
+                Style = selected ? (Style)Application.Current.Resources["AccentButtonStyle"] : null
+            };
+            button.Click += DetailVersionChip_Click;
+            DetailVersionBar.Children.Add(button);
+        }
+    }
+
+    private void DetailVersionChip_Click(object sender, RoutedEventArgs e)
+    {
+        _detailVersion = (sender as Button)?.Tag as string ?? "";
+        BuildDetailVersionChips(_communityFiles);
+        BuildDetailGroups();
+    }
+
+    private void BuildDetailGroups()
+    {
+        var filtered = _communityFiles.Where(file =>
+            string.IsNullOrWhiteSpace(_detailVersion) ||
+            file.GameVersions.Any(x => x.Equals(_detailVersion, StringComparison.OrdinalIgnoreCase) ||
+                                       x.StartsWith(_detailVersion + ".", StringComparison.OrdinalIgnoreCase))).ToList();
+        var groups = filtered
+            .GroupBy(file =>
+            {
+                var loader = string.IsNullOrWhiteSpace(file.LoaderText) ? "原版" : file.LoaderText;
+                var version = string.IsNullOrWhiteSpace(_detailVersion)
+                    ? MajorVersion(file.GameVersions.FirstOrDefault() ?? "")
+                    : _detailVersion;
+                return string.Join(" ", new[] { loader, version }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            })
+            .OrderByDescending(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var group = new CommunityFileGroup(g.Key);
+                group.AddRange(g.OrderByDescending(x => x.Published ?? DateTime.MinValue));
+                return group;
+            }).ToList();
+        DetailFilesSource.Source = groups;
+        DetailStatus.Text = groups.Count == 0 ? "没有匹配的文件版本。" : "";
+        DetailStatus.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async void CommunityFileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var index = CommunityFileCombo.SelectedIndex;
-        _communityFile = index >= 0 && index < _communityFiles.Count ? _communityFiles[index] : null;
+        var file = index >= 0 && index < _communityFiles.Count ? _communityFiles[index] : null;
+        await SelectCommunityFileAsync(file);
+    }
+
+    private async void DetailFileList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        await SelectCommunityFileAsync(DetailFileList.SelectedItem as CommunityFile);
+    }
+
+    private async Task SelectCommunityFileAsync(CommunityFile? file)
+    {
+        _communityFile = file;
         CommunityDownloadButton.IsEnabled = false;
+        DetailDownloadButton.IsEnabled = false;
         CommunityDependencyText.Text = "";
-        if (_communityFile is null) return;
+        DetailDependencyText.Text = "";
+        if (file is null) return;
 
         var game = _communityGameVersion;
         var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
-        var gameMatches = string.IsNullOrWhiteSpace(game) || _communityFile.GameVersions.Count == 0 ||
-                          _communityFile.GameVersions.Any(x =>
+        var gameMatches = string.IsNullOrWhiteSpace(game) || file.GameVersions.Count == 0 ||
+                          file.GameVersions.Any(x =>
                               x.Equals(game, StringComparison.OrdinalIgnoreCase) ||
                               x.StartsWith(game + ".", StringComparison.OrdinalIgnoreCase));
         if (!gameMatches)
@@ -615,20 +752,21 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             CommunityFileText.Text = $"该文件不支持游戏版本 {game}，请换一个文件。";
             return;
         }
-        if (!string.IsNullOrWhiteSpace(loader) && _communityFile.Loaders.Count > 0 &&
-            !_communityFile.Loaders.Contains(loader, StringComparer.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(loader) && file.Loaders.Count > 0 &&
+            !file.Loaders.Contains(loader, StringComparer.OrdinalIgnoreCase))
         {
             CommunityFileText.Text = $"该文件不支持 {loader} 加载器，请换一个文件。";
             return;
         }
-        if (string.IsNullOrWhiteSpace(_communityFile.Url))
+        if (string.IsNullOrWhiteSpace(file.Url))
         {
             CommunityFileText.Text = "该文件没有可用的下载地址。";
             return;
         }
-        CommunityFileText.Text = $"已选择：{_communityFile.Version} · {_communityFile.FileName}";
+        CommunityFileText.Text = $"已选择：{file.Version} · {file.FileName}";
         CommunityDownloadButton.IsEnabled = true;
-        await LoadDependencyHintsAsync(_communityFile);
+        DetailDownloadButton.IsEnabled = true;
+        await LoadDependencyHintsAsync(file);
     }
 
     private async Task LoadDependencyHintsAsync(CommunityFile file)
@@ -639,22 +777,30 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         if (file.Dependencies.Count == 0)
         {
             CommunityDependencyText.Text = "无必需前置。";
+            DetailDependencyText.Text = "无必需前置。";
             return;
         }
         CommunityDependencyText.Text = "正在检查前置…";
+        DetailDependencyText.Text = "正在检查前置…";
         try
         {
             var dependencies = await _community.ResolveDependencyNamesAsync(file, ct);
             if (ct.IsCancellationRequested) return;
-            CommunityDependencyText.Text = dependencies.Count == 0
+            var text = dependencies.Count == 0
                 ? "无必需前置。"
                 : $"必需前置 {dependencies.Count} 项：{string.Join("、", dependencies.Select(x => x.Name))}";
+            CommunityDependencyText.Text = text;
+            DetailDependencyText.Text = text;
         }
         catch (OperationCanceledException) { }
         catch
         {
             if (!ct.IsCancellationRequested)
-                CommunityDependencyText.Text = $"有 {file.Dependencies.Count} 项必需前置，名称获取失败。";
+            {
+                var text = $"有 {file.Dependencies.Count} 项必需前置，名称获取失败。";
+                CommunityDependencyText.Text = text;
+                DetailDependencyText.Text = text;
+            }
         }
     }
 
@@ -721,7 +867,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
         finally
         {
-            CommunityDownloadButton.IsEnabled = _communitySelected is not null;
+            CommunityDownloadButton.IsEnabled = _communityFile is not null;
+            DetailDownloadButton.IsEnabled = _communityFile is not null;
         }
     }
 

@@ -1,6 +1,9 @@
 <UserControl x:Class="MicLauncher.Views.DownloadPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <CollectionViewSource x:Name="DetailFilesSource" IsSourceGrouped="True"/>
+    </UserControl.Resources>
     <Grid Margin="32,24,32,24" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -162,7 +165,7 @@
                             <StackPanel Margin="18,14,18,4">
                                 <TextBlock Text="版本信息" FontSize="10"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                                <TextBlock x:Name="DetailTitle" Text="选择一个版本" FontSize="22"
+                                <TextBlock x:Name="VersionDetailTitle" Text="选择一个版本" FontSize="22"
                                            FontWeight="SemiBold" Margin="0,3,0,0" TextWrapping="Wrap"/>
                                 <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,8,0,0">
                                     <Border x:Name="TypeBadge" Background="{ThemeResource AccentFillColorSecondaryBrush}"
@@ -306,7 +309,8 @@
                            FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                            VerticalAlignment="Top" Margin="0,12,0,0"/>
                 <ListView x:Name="CommunityList" Grid.Row="2" Visibility="Collapsed"
-                          SelectionChanged="CommunityList_SelectionChanged">
+                          SelectionMode="None" IsItemClickEnabled="True"
+                          ItemClick="CommunityList_ItemClick">
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <StackPanel Padding="4,6" Spacing="2">
@@ -370,6 +374,140 @@
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                     </StackPanel>
                 </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <Grid x:Name="CommunityDetailView" Grid.Row="2" Visibility="Collapsed" RowSpacing="10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <Border Style="{StaticResource CardStyle}" Padding="16">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Width="56" Height="56" CornerRadius="8" VerticalAlignment="Top"
+                            Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                        <TextBlock x:Name="DetailIconLetter" Text="M" FontSize="22" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="4">
+                        <TextBlock x:Name="DetailTitle" Text="—" FontSize="22" FontWeight="SemiBold"
+                                   TextWrapping="Wrap"/>
+                        <TextBlock x:Name="DetailMeta" FontSize="10.5"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <ItemsControl x:Name="DetailTags" Margin="0,2,0,0">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="4"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                            CornerRadius="4" Padding="5,1">
+                                        <TextBlock Text="{Binding}" FontSize="9"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="DetailDescription" FontSize="11.5" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" MaxHeight="62"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Top">
+                        <Button x:Name="DetailProjectButton" Content="转到 Modrinth" FontSize="10.5"
+                                MinWidth="128" Click="DetailProject_Click"/>
+                        <Button x:Name="DetailWikiButton" Content="转到 MC 百科" FontSize="10.5"
+                                MinWidth="128" Click="DetailWiki_Click"/>
+                        <Button x:Name="DetailCopyButton" Content="复制名称" FontSize="10.5"
+                                MinWidth="128" Click="DetailCopy_Click"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled"
+                          MinHeight="34" VerticalAlignment="Center">
+                <StackPanel x:Name="DetailVersionBar" Orientation="Horizontal" Spacing="4"
+                            MinHeight="32" VerticalAlignment="Center"/>
+            </ScrollViewer>
+
+            <Border Grid.Row="2" Style="{StaticResource CardStyle}" Padding="8,4">
+                <Grid>
+                    <ListView x:Name="DetailFileList" SelectionMode="Single"
+                              ItemsSource="{Binding Source={StaticResource DetailFilesSource}}"
+                              SelectionChanged="DetailFileList_SelectionChanged">
+                        <ListView.GroupStyle>
+                            <GroupStyle>
+                                <GroupStyle.HeaderTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Key}" FontSize="12" FontWeight="SemiBold"
+                                                   Margin="8,10,0,4"/>
+                                    </DataTemplate>
+                                </GroupStyle.HeaderTemplate>
+                            </GroupStyle>
+                        </ListView.GroupStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Padding="8,7" ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="22" Height="22" CornerRadius="4" VerticalAlignment="Center"
+                                            Background="{ThemeResource AccentFillColorSecondaryBrush}">
+                                        <TextBlock Text="{Binding ReleaseBadge}" FontSize="10" FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Spacing="2">
+                                        <TextBlock Text="{Binding Label}" FontSize="12.5" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding GameText}" FontSize="10"
+                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="2" Text="{Binding DownloadsText}" FontSize="10"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding PublishedText}" FontSize="10"
+                                               VerticalAlignment="Center" MinWidth="64"
+                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="DetailStatus" Text="选择一个文件版本。" FontSize="11"
+                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="3" Style="{StaticResource CardStyle}" Padding="14,10">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                        <TextBlock x:Name="DetailDependencyText" FontSize="10" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <TextBlock Text="文件版本必须手动选择，不会自动选择最新版。"
+                                   FontSize="9.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    </StackPanel>
+                    <Button x:Name="DetailDownloadButton" Grid.Column="1" Content="下载到全局资源目录"
+                            Style="{StaticResource AccentButtonStyle}" IsEnabled="False"
+                            Click="CommunityDownload_Click" MinWidth="220"/>
+                </Grid>
             </Border>
         </Grid>
     </Grid>

@@ -16,9 +16,24 @@ public sealed class CommunityItem
     public string Type { get; init; } = "mod";
     public List<string> Tags { get; init; } = new();
     public string Compatibility { get; init; } = "";
+    public string PageUrl { get; init; } = "";
+    public DateTime? Updated { get; init; }
     public string Meta => (Source == "curseforge" ? "CurseForge" : "Modrinth") + "  ·  " +
                           (Downloads >= 1_000_000 ? $"{Downloads / 1_000_000d:0.0}M" :
                            Downloads >= 1_000 ? $"{Downloads / 1_000d:0.0}K" : Downloads.ToString());
+    public string UpdatedText => TimeText(Updated);
+    public string SourceLabel => Source == "curseforge" ? "CurseForge" : "Modrinth";
+
+    internal static string TimeText(DateTime? value)
+    {
+        if (value is null) return "";
+        var delta = DateTime.UtcNow - value.Value.ToUniversalTime();
+        if (delta.TotalMinutes < 60) return $"{Math.Max(1, (int)delta.TotalMinutes)} 分钟前";
+        if (delta.TotalHours < 24) return $"{(int)delta.TotalHours} 小时前";
+        if (delta.TotalDays < 30) return $"{(int)delta.TotalDays} 天前";
+        if (delta.TotalDays < 365) return $"{(int)(delta.TotalDays / 30)} 个月前";
+        return $"{(int)(delta.TotalDays / 365)} 年前";
+    }
 }
 
 public sealed class CommunityDependency
@@ -37,7 +52,37 @@ public sealed class CommunityFile
     public List<string> GameVersions { get; init; } = new();
     public List<string> Loaders { get; init; } = new();
     public List<CommunityDependency> Dependencies { get; init; } = new();
+    public long Downloads { get; init; }
+    public DateTime? Published { get; init; }
+    public string ReleaseType { get; init; } = "release";
     public string Label => string.IsNullOrWhiteSpace(Version) ? FileName : $"{Version}  ·  {FileName}";
+    public string GameText
+    {
+        get
+        {
+            var games = string.Join(", ", GameVersions.Take(5));
+            var loaders = string.Join("/", Loaders.Select(x => x.Length <= 1 ? x : char.ToUpperInvariant(x[0]) + x[1..]));
+            return string.Join("  ·  ", new[] { games, loaders }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        }
+    }
+    public string DependencyText => Dependencies.Count == 0 ? "无前置" : $"前置 {Dependencies.Count} 项";
+    public string ReleaseBadge => ReleaseType switch
+    {
+        "beta" => "B",
+        "alpha" => "A",
+        _ => "R"
+    };
+    public string DownloadsText => Downloads >= 1_000_000 ? $"{Downloads / 1_000_000d:0.0}M"
+        : Downloads >= 1_000 ? $"{Downloads / 1_000d:0.0}K" : Downloads.ToString();
+    public string PublishedText => CommunityItem.TimeText(Published);
+    public string LoaderText => string.Join("/", Loaders.Select(x =>
+        x.Length <= 1 ? x : char.ToUpperInvariant(x[0]) + x[1..]));
+}
+
+public sealed class CommunityFileGroup : List<CommunityFile>
+{
+    public string Key { get; }
+    public CommunityFileGroup(string key) => Key = key;
 }
 
 public sealed class CommunityService
@@ -70,6 +115,15 @@ public sealed class CommunityService
             var tags = categories.Where(x => !IsLoader(x)).Select(LocalizeTag)
                 .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().Take(6).ToList();
             var versions = ReadStrings(hit, "versions");
+            var slug = Get(hit, "slug");
+            var modrinthType = type switch
+            {
+                "modpack" => "modpack",
+                "resourcepack" => "resourcepack",
+                "shader" => "shader",
+                "datapack" => "datapack",
+                _ => "mod"
+            };
             result.Add(new CommunityItem
             {
                 Source = "modrinth",
@@ -81,7 +135,9 @@ public sealed class CommunityService
                 IconUrl = Get(hit, "icon_url"),
                 Type = type,
                 Tags = tags,
-                Compatibility = BuildCompatibility(loaders, versions)
+                Compatibility = BuildCompatibility(loaders, versions),
+                PageUrl = string.IsNullOrWhiteSpace(slug) ? "" : $"https://modrinth.com/{modrinthType}/{slug}",
+                Updated = GetDate(hit, "date_modified")
             });
         }
         return result;
@@ -151,6 +207,9 @@ public sealed class CommunityService
                     if (!string.IsNullOrWhiteSpace(version) && !versions.Contains(version)) versions.Add(version);
                 }
             }
+            var pageUrl = "";
+            if (hit.TryGetProperty("links", out var links) && links.ValueKind == JsonValueKind.Object)
+                pageUrl = Get(links, "websiteUrl");
             result.Add(new CommunityItem
             {
                 Source = "curseforge",
@@ -162,7 +221,9 @@ public sealed class CommunityService
                 IconUrl = icon,
                 Type = type,
                 Tags = tags.Distinct().Take(6).ToList(),
-                Compatibility = BuildCompatibility(loaders, versions)
+                Compatibility = BuildCompatibility(loaders, versions),
+                PageUrl = pageUrl,
+                Updated = GetDate(hit, "dateModified")
             });
         }
         return result;
@@ -211,7 +272,10 @@ public sealed class CommunityService
                 result.Add(new CommunityFile
                 {
                     Source = "modrinth", Url = fileUrl, FileName = Get(file, "filename"), Version = versionNumber,
-                    GameVersions = gameVersions, Loaders = loaders, Dependencies = dependencies
+                    GameVersions = gameVersions, Loaders = loaders, Dependencies = dependencies,
+                    Downloads = file.TryGetProperty("downloads", out var fd) ? fd.GetInt64() : 0,
+                    Published = GetDate(version, "date_published"),
+                    ReleaseType = Get(version, "version_type") is { Length: > 0 } vt ? vt : "release"
                 });
                 break;
             }
@@ -320,7 +384,10 @@ public sealed class CommunityService
                     GameVersions = gameVersions, Loaders = gameVersions
                         .Where(x => x is "Fabric" or "Forge" or "NeoForge" or "Quilt")
                         .Select(x => x.ToLowerInvariant()).ToList(),
-                    Dependencies = dependencies
+                    Dependencies = dependencies,
+                    Downloads = file.TryGetProperty("downloadCount", out var fd) ? fd.GetInt64() : 0,
+                    Published = GetDate(file, "fileDate"),
+                    ReleaseType = GetInt(file, "releaseType") switch { 2 => "beta", 3 => "alpha", _ => "release" }
                 });
             }
         }
@@ -402,6 +469,9 @@ public sealed class CommunityService
         var versionText = min is null ? "" : $"{min.Major}.{min.Minor}+";
         return string.Join(" ", new[] { loaderText, versionText }.Where(x => !string.IsNullOrWhiteSpace(x)));
     }
+
+    private static DateTime? GetDate(JsonElement element, string property)
+        => element.TryGetProperty(property, out var value) && value.TryGetDateTime(out var date) ? date : null;
 
     private static int GetInt(JsonElement element, string property)
         => element.TryGetProperty(property, out var value) && value.TryGetInt32(out var number) ? number : 0;
