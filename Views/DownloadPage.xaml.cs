@@ -446,12 +446,12 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     {
         var versions = _all.Where(x => x.Type == "release").Select(x => MajorVersion(x.Id))
             .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(12).ToList();
+            .ToList();
         if (versions.Count == 0)
             versions = _state.InstalledVersions
                 .Select(x => string.IsNullOrWhiteSpace(x.InheritsFrom) ? x.Id : x.InheritsFrom)
                 .Select(MajorVersion).Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList();
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         RefreshCommunityVersionChips(versions);
     }
 
