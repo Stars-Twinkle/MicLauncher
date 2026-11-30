@@ -52,23 +52,7 @@ public sealed class VersionSummary
     [JsonIgnore]
     public bool IsAprilFools
     {
-        get
-        {
-            var id = Id.ToLowerInvariant();
-            if (id is "2.0" or "15w14a" or "1.rv-pre1" or "3d shareware v1.34" or
-                "20w14infinite" or "22w13oneblockatatime" or "23w13a_or_b" or
-                "24w14potato" or "25w14craftmine" or "26w14a")
-                return true;
-            // Do not treat every version released on April 1 as a joke version:
-            // normal snapshots and patch releases can also ship on that date.
-            return id.Contains("april", StringComparison.Ordinal) ||
-                   id.Contains("potato", StringComparison.Ordinal) ||
-                   id.Contains("oneblock", StringComparison.Ordinal) ||
-                   id.Contains("infinite", StringComparison.Ordinal) ||
-                   id.Contains("craftmine", StringComparison.Ordinal) ||
-                   id.Contains("shareware", StringComparison.Ordinal) ||
-                   id.Contains("rv-pre", StringComparison.Ordinal);
-        }
+        get => AprilFoolsCatalog.Contains(Id);
     }
 
     [JsonIgnore] public string TypeName => IsAprilFools
