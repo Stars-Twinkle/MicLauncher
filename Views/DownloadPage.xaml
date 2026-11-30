@@ -10,8 +10,8 @@
 
         <Grid>
             <StackPanel>
-                <TextBlock Text="下载游戏" Style="{StaticResource PageTitleStyle}"/>
-                <TextBlock Text="选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。"
+                <TextBlock x:Name="PageTitle" Text="下载游戏" Style="{StaticResource PageTitleStyle}"/>
+                <TextBlock x:Name="PageSubtitle" Text="选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。"
                            Style="{StaticResource PageSubtitleStyle}"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="8">
@@ -32,15 +32,21 @@
 
         <Grid Grid.Row="1" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <TextBox x:Name="SearchBox" Grid.Column="0" PlaceholderText="搜索版本号…"
+            <SelectorBar x:Name="DownloadModeBar" SelectionChanged="DownloadModeBar_SelectionChanged"
+                         VerticalAlignment="Center">
+                <SelectorBarItem Text="原版游戏" IsSelected="True"/>
+                <SelectorBarItem Text="社区内容"/>
+            </SelectorBar>
+            <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="搜索版本号…"
                      TextChanged="SearchBox_TextChanged" FontSize="12" VerticalAlignment="Center"
                      MaxWidth="280" HorizontalAlignment="Left" MinWidth="220"/>
-            <ComboBox x:Name="FilterCombo" Grid.Column="1" SelectedIndex="0" MinWidth="108"
+            <ComboBox x:Name="FilterCombo" Grid.Column="2" SelectedIndex="0" MinWidth="108"
                       VerticalAlignment="Center" SelectionChanged="FilterCombo_SelectionChanged">
                 <ComboBoxItem Content="正式版" Tag="release"/>
                 <ComboBoxItem Content="全部" Tag="all"/>
@@ -48,11 +54,11 @@
                 <ComboBoxItem Content="愚人节" Tag="april"/>
                 <ComboBoxItem Content="旧版" Tag="old"/>
             </ComboBox>
-            <TextBlock x:Name="VersionCount" Grid.Column="2" Text="正在获取清单…" FontSize="11"
+            <TextBlock x:Name="VersionCount" Grid.Column="3" Text="正在获取清单…" FontSize="11"
                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center"/>
         </Grid>
 
-        <Grid Grid.Row="2" ColumnSpacing="12">
+        <Grid x:Name="VanillaContent" Grid.Row="2" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="336"/>
@@ -238,6 +244,87 @@
                         </StackPanel>
                     </Border>
                 </Grid>
+            </Border>
+        </Grid>
+
+        <Grid x:Name="CommunityView" Grid.Row="2" Visibility="Collapsed" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="356"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid RowSpacing="10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="CommunitySearchBox" PlaceholderText="搜索社区内容…" FontSize="12"
+                             KeyDown="CommunitySearchBox_KeyDown"/>
+                    <ComboBox x:Name="CommunitySourceCombo" Grid.Column="1" MinWidth="116" SelectedIndex="0"
+                              VerticalAlignment="Center">
+                        <ComboBoxItem Content="Modrinth" Tag="modrinth"/>
+                        <ComboBoxItem Content="CurseForge" Tag="curseforge"/>
+                    </ComboBox>
+                    <ComboBox x:Name="CommunityTypeCombo" Grid.Column="2" MinWidth="106" SelectedIndex="0"
+                              VerticalAlignment="Center">
+                        <ComboBoxItem Content="Mod" Tag="mod"/>
+                        <ComboBoxItem Content="整合包" Tag="modpack"/>
+                        <ComboBoxItem Content="数据包" Tag="datapack"/>
+                        <ComboBoxItem Content="资源包" Tag="resourcepack"/>
+                        <ComboBoxItem Content="光影包" Tag="shader"/>
+                    </ComboBox>
+                    <Button x:Name="CommunitySearchButton" Grid.Column="3" Content="搜索"
+                            Click="CommunitySearch_Click" VerticalAlignment="Center"/>
+                </Grid>
+                <TextBlock x:Name="CommunityStatus" Grid.Row="1" Text="选择来源和类型后搜索。"
+                           FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                           VerticalAlignment="Top" Margin="0,12,0,0"/>
+                <ListView x:Name="CommunityList" Grid.Row="1" Visibility="Collapsed"
+                          SelectionChanged="CommunityList_SelectionChanged">
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Padding="4,6" Spacing="2">
+                                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding Meta}" FontSize="10"
+                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                                <TextBlock Text="{Binding Description}" FontSize="11"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Grid>
+
+            <Border Grid.Column="1" Style="{StaticResource CardStyle}" Padding="18">
+                <ScrollViewer>
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="社区内容" FontSize="10"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <TextBlock x:Name="CommunityDetailName" Text="选择一个项目" FontSize="19"
+                                   FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="CommunityDetailMeta" FontSize="10.5"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <TextBlock x:Name="CommunityDetailDescription" FontSize="11.5" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock x:Name="CommunityFileText" FontSize="10.5" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <Button x:Name="CommunityDownloadButton" Content="下载到全局资源目录"
+                                HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"
+                                IsEnabled="False" Click="CommunityDownload_Click" Margin="0,8,0,0"/>
+                        <TextBlock Text="普通资源会进入全局 mods / resourcepacks / shaderpacks / datapacks；整合包会直接创建独立版本。"
+                                   FontSize="9.5" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Grid>
     </Grid>

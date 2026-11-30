@@ -3,6 +3,7 @@ using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using MicLauncher.Models;
 using MicLauncher.Services;
@@ -35,6 +36,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private List<LoaderVersionInfo> _loaderOptions = new();
     private LoaderVersionInfo? _selectedLoader;
     private string _loaderKey = "";
+    private readonly CommunityService _community = new();
+    private readonly ObservableCollection<CommunityItem> _communityItems = new();
+    private CommunityItem? _communitySelected;
 
     public DownloadPage()
     {
@@ -42,6 +46,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         VersionList.ItemsSource = _rows;
         FilterCombo.SelectedIndex = 0;
         LoaderKindCombo.SelectedIndex = 0;
+        CommunityList.ItemsSource = _communityItems;
     }
 
     public async Task OnShownAsync()
@@ -401,6 +406,142 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             _ => ""
         };
         VersionNameBox.Text = _selected.Id + suffix;
+    }
+
+    private void DownloadModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        var community = sender.SelectedItem == sender.Items[1];
+        VanillaContent.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
+        CommunityView.Visibility = community ? Visibility.Visible : Visibility.Collapsed;
+        SearchBox.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
+        FilterCombo.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
+        VersionCount.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
+        PageTitle.Text = community ? "社区内容" : "下载游戏";
+        PageSubtitle.Text = community
+            ? "从 Modrinth 或 CurseForge 下载 Mod、整合包、数据包、资源包与光影。"
+            : "选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。";
+    }
+
+    private async void CommunitySearch_Click(object sender, RoutedEventArgs e)
+    {
+        CommunitySearchButton.IsEnabled = false;
+        CommunityStatus.Visibility = Visibility.Visible;
+        CommunityStatus.Text = "正在搜索…";
+        CommunityList.Visibility = Visibility.Collapsed;
+        try
+        {
+            var source = (CommunitySourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "modrinth";
+            var type = (CommunityTypeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "mod";
+            var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(), null, null);
+            _communityItems.Clear();
+            foreach (var item in items) _communityItems.Add(item);
+            CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"共 {items.Count} 个结果";
+            CommunityStatus.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            CommunityList.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            CommunityList.SelectedIndex = items.Count > 0 ? 0 : -1;
+            if (items.Count == 0)
+            {
+                CommunityDetailName.Text = "选择一个项目";
+                CommunityDetailMeta.Text = "";
+                CommunityDetailDescription.Text = "";
+                CommunityFileText.Text = "";
+                CommunityDownloadButton.IsEnabled = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("社区内容搜索失败", ex);
+            CommunityStatus.Visibility = Visibility.Visible;
+            CommunityStatus.Text = ex.Message;
+        }
+        finally
+        {
+            CommunitySearchButton.IsEnabled = true;
+        }
+    }
+
+    private void CommunitySearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        e.Handled = true;
+        CommunitySearch_Click(sender, new RoutedEventArgs());
+    }
+
+    private void CommunityList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        _communitySelected = CommunityList.SelectedItem as CommunityItem;
+        if (_communitySelected is null)
+        {
+            CommunityDownloadButton.IsEnabled = false;
+            return;
+        }
+        CommunityDetailName.Text = _communitySelected.Name;
+        CommunityDetailMeta.Text = _communitySelected.Meta + "  ·  " + _communitySelected.Author;
+        CommunityDetailDescription.Text = _communitySelected.Description;
+        CommunityFileText.Text = "下载时会自动选择该来源的最新兼容文件。";
+        CommunityDownloadButton.IsEnabled = true;
+    }
+
+    private async void CommunityDownload_Click(object sender, RoutedEventArgs e)
+    {
+        if (_communitySelected is null) return;
+        var item = _communitySelected;
+        var task = _shell.ShowTaskProgress("正在下载社区内容", cancelable: true, "正在解析文件…");
+        CommunityDownloadButton.IsEnabled = false;
+        try
+        {
+            var file = await _community.GetFileAsync(item, null, null, task.Token);
+            var fileName = Path.GetFileName(string.IsNullOrWhiteSpace(file.FileName)
+                ? new Uri(file.Url).LocalPath
+                : file.FileName);
+            if (string.IsNullOrWhiteSpace(fileName)) fileName = item.Name + ".jar";
+
+            if (item.Type == "modpack")
+            {
+                var temp = Path.Combine(ConfigService.CacheDirectory, "modpacks",
+                    Path.ChangeExtension(fileName, ".mrpack"));
+                Directory.CreateDirectory(Path.GetDirectoryName(temp)!);
+                task.Report("下载整合包", 20, fileName);
+                await HttpService.DownloadFileAsync(file.Url, temp, null, task.Token);
+                task.Report("导入整合包", 60, "正在创建独立版本…");
+                var installed = await _state.Versions.ImportModpackAsync(temp, null, task.Token);
+                await _state.RefreshVersionsAsync();
+                task.Complete("整合包已导入", $"{installed.DisplayName} 已创建为独立版本。");
+                _shell.Toast("整合包已导入", installed.DisplayName, ToastKind.Success);
+            }
+            else
+            {
+                var folder = item.Type switch
+                {
+                    "resourcepack" => "resourcepacks",
+                    "shader" => "shaderpacks",
+                    "datapack" => "datapacks",
+                    _ => "mods"
+                };
+                var targetDir = Path.Combine(_state.Settings.GameDirectory, folder);
+                Directory.CreateDirectory(targetDir);
+                var target = Path.Combine(targetDir, fileName);
+                task.Report("下载中", 20, fileName);
+                await HttpService.DownloadFileAsync(file.Url, target, null, task.Token);
+                task.Complete("下载完成", $"{fileName} 已保存到 {folder}。");
+                _shell.Toast("下载完成", $"{fileName} 已保存到 {folder}。", ToastKind.Success);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            task.Hide();
+            _shell.Toast("下载已取消", "已完成的文件会保留。", ToastKind.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("下载社区内容失败", ex);
+            task.Hide();
+            await _shell.ShowMessageAsync("下载失败", ex.Message);
+        }
+        finally
+        {
+            CommunityDownloadButton.IsEnabled = _communitySelected is not null;
+        }
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)

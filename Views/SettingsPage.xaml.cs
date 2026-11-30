@@ -45,6 +45,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             UpdateThirdPartyNotice(profile);
             MemoryBox.Value = Math.Clamp(s.MemoryMb, 1024, 65536);
             ThreadsBox.Value = Math.Clamp(s.DownloadThreads, 4, 64);
+            CurseForgeKeyBox.Password = s.CurseForgeApiKey;
             SourceCombo.SelectedIndex = s.DownloadSource == "BMCLAPI" ? 1 : 0;
             HideAfterLaunchToggle.IsOn = s.HideAfterLaunch;
             UpdateJavaDescription();
@@ -226,6 +227,15 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         if (_loading || double.IsNaN(args.NewValue)) return;
         _state.Settings.DownloadThreads = (int)Math.Clamp(args.NewValue, 4, 64);
         Save("并发下载数已更新");
+    }
+
+    private void CurseForgeKey_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var value = CurseForgeKeyBox.Password.Trim();
+        if (value == _state.Settings.CurseForgeApiKey) return;
+        _state.Settings.CurseForgeApiKey = value;
+        Save(string.IsNullOrWhiteSpace(value) ? "已清除 CurseForge API Key" : "CurseForge API Key 已保存");
     }
 
     private void SourceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
