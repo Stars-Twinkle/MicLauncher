@@ -174,6 +174,17 @@ public sealed partial class HomePage : UserControl, IRefreshablePage
         return local.ToString("yyyy.MM.dd");
     }
 
+    private void QuickCardsGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Grid star columns can grow unevenly when one card's content has a
+        // larger desired width. Force the three cards to share one size.
+        var width = Math.Max(0, (QuickCardsGrid.ActualWidth - 24) / 3);
+        if (width <= 0) return;
+        AccountQuick.Width = width;
+        JavaQuick.Width = width;
+        SourceQuick.Width = width;
+    }
+
     private async void Launch_Click(object sender, RoutedEventArgs e)
     {
         var version = _state.SelectedVersion;

@@ -106,7 +106,8 @@
                 </Grid>
             </Border>
 
-            <Grid Margin="0,12,0,0" ColumnSpacing="12">
+            <Grid x:Name="QuickCardsGrid" Margin="0,12,0,0" ColumnSpacing="12"
+                  HorizontalAlignment="Stretch" SizeChanged="QuickCardsGrid_SizeChanged">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="*"/>
@@ -114,7 +115,7 @@
                 </Grid.ColumnDefinitions>
 
                 <Button x:Name="AccountQuick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                        Padding="14,12" CornerRadius="8"
+                        VerticalContentAlignment="Stretch" Height="108" MinWidth="0" Padding="14,12" CornerRadius="8"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         Click="AccountQuick_Click">
@@ -145,7 +146,8 @@
                 </Button>
 
                 <Button x:Name="JavaQuick" Grid.Column="1" HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Stretch" Padding="14,12" CornerRadius="8"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="108"
+                        MinWidth="0" Padding="14,12" CornerRadius="8"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         Click="JavaQuick_Click">
@@ -177,7 +179,8 @@
                 </Button>
 
                 <Button x:Name="SourceQuick" Grid.Column="2" HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Stretch" Padding="14,12" CornerRadius="8"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Height="108"
+                        MinWidth="0" Padding="14,12" CornerRadius="8"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                         Click="SourceQuick_Click">
