@@ -15,6 +15,23 @@ public sealed class LatestVersions
     [JsonPropertyName("snapshot")] public string Snapshot { get; set; } = "";
 }
 
+public sealed class ModpackIndex
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("versionId")] public string VersionId { get; set; } = "";
+    [JsonPropertyName("summary")] public string Summary { get; set; } = "";
+    [JsonPropertyName("dependencies")] public Dictionary<string, string> Dependencies { get; set; } = new();
+    [JsonPropertyName("files")] public List<ModpackFile> Files { get; set; } = new();
+}
+
+public sealed class ModpackFile
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("downloads")] public List<string> Downloads { get; set; } = new();
+    [JsonPropertyName("fileSize")] public long FileSize { get; set; }
+    [JsonPropertyName("env")] public Dictionary<string, string>? Env { get; set; }
+}
+
 public sealed class LoaderVersionInfo
 {
     public string Version { get; init; } = "";

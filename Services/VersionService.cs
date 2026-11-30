@@ -737,16 +737,155 @@ public sealed class VersionService
     }
 
     /// <summary>
+    /// Imports a Modrinth .mrpack and creates a dedicated version for it.
+    /// The loader is installed first, then the pack's files and overrides are
+    /// written into that version's isolated directory.
+    /// </summary>
+    public async Task<InstalledVersion> ImportMrpackAsync(string packPath,
+        IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
+    {
+        var reporter = new ProgressReporter(progress);
+        reporter.Report("读取整合包", "正在解析 modrinth.index.json…", 0.01, 0, 0);
+        using var zip = ZipFile.OpenRead(packPath);
+        var indexEntry = zip.GetEntry("modrinth.index.json")
+                         ?? throw new InvalidOperationException("这不是有效的 Modrinth 整合包：缺少 modrinth.index.json。");
+        ModpackIndex index;
+        using (var stream = indexEntry.Open())
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
+            index = JsonSerializer.Deserialize<ModpackIndex>(await reader.ReadToEndAsync(ct).ConfigureAwait(false))
+                    ?? throw new InvalidOperationException("modrinth.index.json 格式无效。");
+
+        if (!index.Dependencies.TryGetValue("minecraft", out var mcVersion))
+            throw new InvalidOperationException("整合包没有声明 Minecraft 版本。");
+
+        var summary = await FindSummaryAsync(mcVersion, ct).ConfigureAwait(false);
+        InstalledVersion baseVersion;
+        var loaderLabel = "原版";
+        var loaderVersion = "";
+        if (index.Dependencies.TryGetValue("fabric-loader", out var fabric))
+        {
+            loaderLabel = "Fabric";
+            loaderVersion = fabric;
+            baseVersion = await InstallFabricAsync(mcVersion, fabric, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 Fabric", p.Detail, 0.02 + p.Fraction * 0.38, p.BytesDone, p.BytesTotal)),
+                ct).ConfigureAwait(false);
+        }
+        else if (index.Dependencies.TryGetValue("quilt-loader", out var quilt))
+        {
+            loaderLabel = "Quilt";
+            loaderVersion = quilt;
+            baseVersion = await InstallQuiltAsync(mcVersion, quilt, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 Quilt", p.Detail, 0.02 + p.Fraction * 0.38, p.BytesDone, p.BytesTotal)),
+                ct).ConfigureAwait(false);
+        }
+        else if (index.Dependencies.TryGetValue("forge", out var forge))
+        {
+            loaderLabel = "Forge";
+            loaderVersion = forge;
+            baseVersion = await InstallForgeAsync(summary, forge, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 Forge", p.Detail, 0.02 + p.Fraction * 0.38, p.BytesDone, p.BytesTotal)),
+                ct).ConfigureAwait(false);
+        }
+        else if (index.Dependencies.TryGetValue("neoforge", out var neo))
+        {
+            loaderLabel = "NeoForge";
+            loaderVersion = neo;
+            baseVersion = await InstallNeoForgeAsync(summary, neo, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 NeoForge", p.Detail, 0.02 + p.Fraction * 0.38, p.BytesDone, p.BytesTotal)),
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await InstallVanillaAsync(summary, new Progress<InstallProgress>(p =>
+                reporter.Report("安装原版", p.Detail, 0.02 + p.Fraction * 0.38, p.BytesDone, p.BytesTotal)),
+                ct).ConfigureAwait(false);
+            baseVersion = (await ScanInstalledAsync(ct).ConfigureAwait(false))
+                .First(x => x.Id.Equals(mcVersion, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var packName = string.IsNullOrWhiteSpace(index.Name) ? index.VersionId : index.Name;
+        var installed = baseVersion;
+        if (!string.IsNullOrWhiteSpace(packName) &&
+            !packName.Equals(baseVersion.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                installed = await CreateAliasAsync(baseVersion, packName, loaderLabel, loaderVersion, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"整合包名称“{packName}”不可用，保留加载器版本名", ex);
+            }
+        }
+
+        var packDir = VersionDirectory(installed.Id);
+        Directory.CreateDirectory(packDir);
+        if (!installed.Id.Equals(baseVersion.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            try { File.Delete(Path.Combine(packDir, ".mic-complete")); } catch { }
+            File.WriteAllText(Path.Combine(packDir, ".mic-installing"), DateTime.UtcNow.ToString("O"));
+        }
+        File.WriteAllText(Path.Combine(packDir, ".mic-pack"),
+            JsonSerializer.Serialize(new { name = packName, source = packPath, loaderLabel, loaderVersion }));
+
+        var files = index.Files.Where(x =>
+            x.Env is null || !x.Env.TryGetValue("client", out var client) ||
+            !client.Equals("unsupported", StringComparison.OrdinalIgnoreCase)).ToList();
+        for (var i = 0; i < files.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var file = files[i];
+            var relative = file.Path.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(x => x == ".."))
+                continue;
+            var destination = Path.Combine(packDir, relative);
+            if (File.Exists(destination) && file.FileSize > 0 &&
+                new FileInfo(destination).Length == file.FileSize) continue;
+            var url = file.Downloads.FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            reporter.Report("下载整合包文件", Path.GetFileName(relative), 0.4 + 0.5 * i / Math.Max(1, files.Count), 0, 0);
+            await HttpService.DownloadFileAsync(url, destination, null, ct).ConfigureAwait(false);
+        }
+
+        reporter.Report("释放覆盖文件", "正在应用 overrides…", 0.93, 0, 0);
+        foreach (var entry in zip.Entries)
+        {
+            if (!entry.FullName.StartsWith("overrides/", StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrEmpty(entry.Name)) continue;
+            var relative = entry.FullName["overrides/".Length..]
+                .Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(x => x == ".."))
+                continue;
+            var destination = Path.Combine(packDir, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            entry.ExtractToFile(destination, true);
+        }
+
+        MarkComplete(packDir);
+        reporter.Report("导入完成", $"{packName} 已创建独立版本", 1, 0, 0);
+        return installed;
+    }
+
+    /// <summary>
     /// Returns the game directory for the version. When resources are selected
     /// for this version, an isolated version directory is used and the selected
     /// global files are copied into it. Saves are shared through a junction.
     /// </summary>
     public async Task<string> PrepareGameDirectoryAsync(InstalledVersion version, CancellationToken ct = default)
     {
-        if (!_config.Settings.VersionResources.TryGetValue(version.Id, out var selected) || selected.Count == 0)
-            return MinecraftDirectory;
-
         var versionDir = Path.Combine(VersionsDirectory, version.Id);
+        var isModpack = File.Exists(Path.Combine(versionDir, ".mic-pack"));
+        List<string> selected = new();
+        if (!isModpack)
+        {
+            if (!_config.Settings.VersionResources.TryGetValue(version.Id, out var configured) ||
+                configured.Count == 0)
+                return MinecraftDirectory;
+            selected = configured;
+        }
+
         Directory.CreateDirectory(versionDir);
         foreach (var folder in new[] { "mods", "resourcepacks", "shaderpacks", "datapacks", "logs" })
             Directory.CreateDirectory(Path.Combine(versionDir, folder));

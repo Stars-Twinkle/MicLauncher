@@ -95,15 +95,25 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         LoaderBadgeText.Foreground = new SolidColorBrush(accent);
 
         var selectedResources = SelectedResources(version.Id);
-        var isolated = selectedResources.Count > 0;
+        var isModpack = IsModpackVersion(version.Id);
+        var isolated = selectedResources.Count > 0 || isModpack;
         GameDirText.Text = isolated
             ? Path.Combine(_state.Settings.GameDirectory, "versions", version.Id)
             : _state.Settings.GameDirectory;
         SizeText.Text = FormatSize(version.SizeBytes);
         LastPlayedText.Text = LastPlayed(version);
-        ModsText.Text = isolated
-            ? selectedResources.Count(x => x.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) + " 个模组"
-            : CountMods() + " 个模组";
+        if (isModpack)
+        {
+            var packMods = Path.Combine(_state.Settings.GameDirectory, "versions", version.Id, "mods");
+            var count = Directory.Exists(packMods) ? Directory.EnumerateFiles(packMods, "*.jar").Count() : 0;
+            ModsText.Text = count + " 个模组";
+        }
+        else
+        {
+            ModsText.Text = isolated
+                ? selectedResources.Count(x => x.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) + " 个模组"
+                : CountMods() + " 个模组";
+        }
         ResourcesButton.Content = selectedResources.Count == 0 ? "版本资源" : $"资源 {selectedResources.Count}";
         DetailPath.Text = version.VersionJson;
         LaunchButton.IsEnabled = File.Exists(version.VersionJson) && !_launching;
@@ -125,6 +135,9 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
 
     private List<string> SelectedResources(string versionId)
         => _state.Settings.VersionResources.TryGetValue(versionId, out var list) ? list : new List<string>();
+
+    private bool IsModpackVersion(string versionId)
+        => File.Exists(Path.Combine(_state.Versions.VersionDirectory(versionId), ".mic-pack"));
 
     private async void Resources_Click(object sender, RoutedEventArgs e)
     {
@@ -275,7 +288,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
     private void OpenMods_Click(object sender, RoutedEventArgs e)
     {
         if (_selected is null) return;
-        var isolated = SelectedResources(_selected.Id).Count > 0;
+        var isolated = SelectedResources(_selected.Id).Count > 0 || IsModpackVersion(_selected.Id);
         OpenDirectory(isolated
             ? Path.Combine(_state.Settings.GameDirectory, "versions", _selected.Id, "mods")
             : Path.Combine(_state.Settings.GameDirectory, "mods"));
@@ -326,4 +339,50 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
     }
 
     private async void AddVersion_Click(object sender, RoutedEventArgs e) => await _shell.NavigateToAsync("download");
+
+    private async void ImportModpack_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker
+        {
+            SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.Downloads
+        };
+        picker.FileTypeFilter.Add(".mrpack");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(_shell));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+
+        var task = _shell.ShowTaskProgress("正在导入整合包", cancelable: true, "正在解析整合包…");
+        var progress = new Progress<InstallProgress>(p =>
+        {
+            var percent = Math.Clamp((int)Math.Round(p.Fraction * 100), 0, 100);
+            var detail = string.IsNullOrWhiteSpace(p.Detail) ? p.Stage : p.Detail;
+            task.Report(p.Stage, percent, detail);
+        });
+        try
+        {
+            var installed = await _state.Versions.ImportMrpackAsync(file.Path, progress, task.Token);
+            _state.Settings.SelectedVersionId = installed.Id;
+            await _state.RefreshVersionsAsync();
+            _selectedId = installed.Id;
+            _selected = _state.InstalledVersions.FirstOrDefault(x => x.Id == installed.Id);
+            if (_selected is not null)
+            {
+                VersionList.SelectedItem = _selected;
+                ShowDetail(_selected);
+            }
+            task.Complete("整合包导入完成", $"{installed.DisplayName} 已创建为独立版本。");
+            _shell.Toast("整合包导入完成", $"{installed.DisplayName} 已创建为独立版本。", ToastKind.Success);
+        }
+        catch (OperationCanceledException)
+        {
+            task.Hide();
+            _shell.Toast("已取消导入", "已下载的文件会保留。", ToastKind.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("导入整合包失败", ex);
+            task.Hide();
+            await _shell.ShowMessageAsync("导入整合包失败", ex.Message);
+        }
+    }
 }
