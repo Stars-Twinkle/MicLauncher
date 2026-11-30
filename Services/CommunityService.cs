@@ -24,6 +24,9 @@ public sealed class CommunityFile
     public string Url { get; init; } = "";
     public string FileName { get; init; } = "";
     public string Version { get; init; } = "";
+    public List<string> GameVersions { get; init; } = new();
+    public List<string> Loaders { get; init; } = new();
+    public string Label => string.IsNullOrWhiteSpace(Version) ? FileName : $"{Version}  ·  {FileName}";
 }
 
 public sealed class CommunityService
@@ -120,10 +123,10 @@ public sealed class CommunityService
         return result;
     }
 
-    public async Task<CommunityFile> GetFileAsync(CommunityItem item, string? gameVersion,
+    public async Task<List<CommunityFile>> GetFilesAsync(CommunityItem item, string? gameVersion,
         string? loader, CancellationToken ct = default)
     {
-        if (item.Source == "curseforge") return await GetCurseForgeFileAsync(item, gameVersion, loader, ct)
+        if (item.Source == "curseforge") return await GetCurseForgeFilesAsync(item, gameVersion, loader, ct)
             .ConfigureAwait(false);
         var url = $"https://api.modrinth.com/v2/project/{Uri.EscapeDataString(item.Id)}/version";
         var query = new List<string>();
@@ -133,22 +136,34 @@ public sealed class CommunityService
             query.Add("loaders=" + Uri.EscapeDataString($"[\"{loader}\"]"));
         if (query.Count > 0) url += "?" + string.Join("&", query);
         using var doc = JsonDocument.Parse(await Client.GetStringAsync(url, ct).ConfigureAwait(false));
+        var result = new List<CommunityFile>();
         foreach (var version in doc.RootElement.EnumerateArray())
         {
             var versionNumber = Get(version, "version_number");
+            var gameVersions = new List<string>();
+            if (version.TryGetProperty("game_versions", out var gv) && gv.ValueKind == JsonValueKind.Array)
+                gameVersions.AddRange(gv.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
+            var loaders = new List<string>();
+            if (version.TryGetProperty("loaders", out var ld) && ld.ValueKind == JsonValueKind.Array)
+                loaders.AddRange(ld.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
             if (!version.TryGetProperty("files", out var files)) continue;
             foreach (var file in files.EnumerateArray())
             {
-                if (!file.TryGetProperty("primary", out var primary) || !primary.GetBoolean()) continue;
+                if (file.TryGetProperty("primary", out var primary) && !primary.GetBoolean()) continue;
                 var fileUrl = Get(file, "url");
                 if (string.IsNullOrWhiteSpace(fileUrl)) continue;
-                return new CommunityFile { Url = fileUrl, FileName = Get(file, "filename"), Version = versionNumber };
+                result.Add(new CommunityFile
+                {
+                    Url = fileUrl, FileName = Get(file, "filename"), Version = versionNumber,
+                    GameVersions = gameVersions, Loaders = loaders
+                });
+                break;
             }
         }
-        throw new InvalidOperationException("没有找到可下载的文件。");
+        return result;
     }
 
-    private static async Task<CommunityFile> GetCurseForgeFileAsync(CommunityItem item, string? gameVersion,
+    private static async Task<List<CommunityFile>> GetCurseForgeFilesAsync(CommunityItem item, string? gameVersion,
         string? loader, CancellationToken ct)
     {
         var apiKey = App.State.Settings.CurseForgeApiKey;
@@ -165,21 +180,31 @@ public sealed class CommunityService
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"CurseForge 请求失败：{(int)response.StatusCode}");
         using var doc = JsonDocument.Parse(body);
+        var result = new List<CommunityFile>();
         if (doc.RootElement.TryGetProperty("data", out var data))
         {
             foreach (var file in data.EnumerateArray())
             {
+                var fileName = Get(file, "fileName");
                 var downloadUrl = Get(file, "downloadUrl");
-                if (string.IsNullOrWhiteSpace(downloadUrl)) continue;
-                return new CommunityFile
+                if (string.IsNullOrWhiteSpace(downloadUrl) && !string.IsNullOrWhiteSpace(fileName))
                 {
-                    Url = downloadUrl,
-                    FileName = Get(file, "fileName"),
-                    Version = Get(file, "displayName")
-                };
+                    if (file.TryGetProperty("id", out var idEl) && idEl.TryGetInt32(out var fileId))
+                        downloadUrl = $"https://mediafilez.forgecdn.net/files/{fileId / 1000}/{fileId % 1000}/{Uri.EscapeDataString(fileName)}";
+                }
+                var gameVersions = new List<string>();
+                if (file.TryGetProperty("gameVersions", out var gv) && gv.ValueKind == JsonValueKind.Array)
+                    gameVersions.AddRange(gv.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
+                result.Add(new CommunityFile
+                {
+                    Url = downloadUrl, FileName = fileName, Version = Get(file, "displayName"),
+                    GameVersions = gameVersions, Loaders = gameVersions
+                        .Where(x => x is "Fabric" or "Forge" or "NeoForge" or "Quilt")
+                        .Select(x => x.ToLowerInvariant()).ToList()
+                });
             }
         }
-        throw new InvalidOperationException("没有找到 CurseForge 下载地址。");
+        return result;
     }
 
     private static int LoaderType(string? loader) => loader?.ToLowerInvariant() switch

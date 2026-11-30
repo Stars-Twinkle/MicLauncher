@@ -39,6 +39,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private readonly CommunityService _community = new();
     private readonly ObservableCollection<CommunityItem> _communityItems = new();
     private CommunityItem? _communitySelected;
+    private List<CommunityFile> _communityFiles = new();
+    private CommunityFile? _communityFile;
+    private CancellationTokenSource? _communityFilesCts;
 
     public DownloadPage()
     {
@@ -462,6 +465,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
                 string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader);
             _communityItems.Clear();
+            _communityFile = null;
+            _communityFiles = new List<CommunityFile>();
+            CommunityFileCombo.ItemsSource = null;
+            CommunityFileCombo.IsEnabled = false;
+            CommunityDownloadButton.IsEnabled = false;
             foreach (var item in items) _communityItems.Add(item);
             CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"共 {items.Count} 个结果";
             CommunityStatus.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -495,7 +503,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         CommunitySearch_Click(sender, new RoutedEventArgs());
     }
 
-    private void CommunityList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void CommunityList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         _communitySelected = CommunityList.SelectedItem as CommunityItem;
         if (_communitySelected is null)
@@ -506,24 +514,91 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         CommunityDetailName.Text = _communitySelected.Name;
         CommunityDetailMeta.Text = _communitySelected.Meta + "  ·  " + _communitySelected.Author;
         CommunityDetailDescription.Text = _communitySelected.Description;
-        CommunityFileText.Text = "下载时会自动选择该来源的最新兼容文件。";
+        await LoadCommunityFilesAsync(_communitySelected);
+    }
+
+    private async Task LoadCommunityFilesAsync(CommunityItem item)
+    {
+        _communityFilesCts?.Cancel();
+        _communityFilesCts = new CancellationTokenSource();
+        var ct = _communityFilesCts.Token;
+        _communityFiles = new List<CommunityFile>();
+        _communityFile = null;
+        CommunityFileCombo.ItemsSource = null;
+        CommunityFileCombo.IsEnabled = false;
+        CommunityDownloadButton.IsEnabled = false;
+        CommunityFileText.Text = "正在读取文件版本…";
+        try
+        {
+            var game = CommunityVersionCombo.SelectedItem as string;
+            if (game == "全部版本") game = "";
+            var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+            var files = await _community.GetFilesAsync(item,
+                string.IsNullOrWhiteSpace(game) ? null : game,
+                string.IsNullOrWhiteSpace(loader) ? null : loader, ct);
+            if (ct.IsCancellationRequested) return;
+            _communityFiles = files;
+            CommunityFileCombo.ItemsSource = files.Select(x => x.Label).ToList();
+            CommunityFileCombo.SelectedIndex = -1;
+            CommunityFileCombo.IsEnabled = files.Count > 0;
+            CommunityFileText.Text = files.Count == 0
+                ? "没有找到与当前版本/加载器匹配的文件。"
+                : $"共 {files.Count} 个文件版本，请选择；不会自动选择最新版。";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (ct.IsCancellationRequested) return;
+            Log.Warn("获取社区文件版本失败", ex);
+            CommunityFileText.Text = ex.Message;
+        }
+    }
+
+    private void CommunityFileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        var index = CommunityFileCombo.SelectedIndex;
+        _communityFile = index >= 0 && index < _communityFiles.Count ? _communityFiles[index] : null;
+        CommunityDownloadButton.IsEnabled = false;
+        if (_communityFile is null) return;
+
+        var game = CommunityVersionCombo.SelectedItem as string;
+        if (game == "全部版本") game = "";
+        var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        if (!string.IsNullOrWhiteSpace(game) && _communityFile.GameVersions.Count > 0 &&
+            !_communityFile.GameVersions.Contains(game, StringComparer.OrdinalIgnoreCase))
+        {
+            CommunityFileText.Text = $"该文件不支持游戏版本 {game}，请换一个文件。";
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(loader) && _communityFile.Loaders.Count > 0 &&
+            !_communityFile.Loaders.Contains(loader, StringComparer.OrdinalIgnoreCase))
+        {
+            CommunityFileText.Text = $"该文件不支持 {loader} 加载器，请换一个文件。";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_communityFile.Url))
+        {
+            CommunityFileText.Text = "该文件没有可用的下载地址。";
+            return;
+        }
+        CommunityFileText.Text = $"已选择：{_communityFile.Version} · {_communityFile.FileName}";
         CommunityDownloadButton.IsEnabled = true;
     }
 
     private async void CommunityDownload_Click(object sender, RoutedEventArgs e)
     {
         if (_communitySelected is null) return;
+        if (_communityFile is null)
+        {
+            _shell.Toast("请选择文件版本", "下载前需要先选择具体文件，不会自动选最新版。", ToastKind.Info);
+            return;
+        }
         var item = _communitySelected;
-        var task = _shell.ShowTaskProgress("正在下载社区内容", cancelable: true, "正在解析文件…");
+        var file = _communityFile;
+        var task = _shell.ShowTaskProgress("正在下载社区内容", cancelable: true, "正在准备下载…");
         CommunityDownloadButton.IsEnabled = false;
         try
         {
-            var game = CommunityVersionCombo.SelectedItem as string;
-            if (game == "全部版本") game = "";
-            var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
-            var file = await _community.GetFileAsync(item,
-                string.IsNullOrWhiteSpace(game) ? null : game,
-                string.IsNullOrWhiteSpace(loader) ? null : loader, task.Token);
             var fileName = Path.GetFileName(string.IsNullOrWhiteSpace(file.FileName)
                 ? new Uri(file.Url).LocalPath
                 : file.FileName);

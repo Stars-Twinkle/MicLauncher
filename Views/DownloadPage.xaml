@@ -332,8 +332,12 @@
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                         <TextBlock x:Name="CommunityDetailDescription" FontSize="11.5" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                        <TextBlock x:Name="CommunityFileText" FontSize="10.5" TextWrapping="Wrap"
+                        <TextBlock x:Name="CommunityFileText" Text="请选择文件版本；不会自动选择最新版。"
+                                   FontSize="10.5" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                        <ComboBox x:Name="CommunityFileCombo" HorizontalAlignment="Stretch"
+                                  PlaceholderText="选择文件版本…" IsEnabled="False"
+                                  SelectionChanged="CommunityFileCombo_SelectionChanged"/>
                         <Button x:Name="CommunityDownloadButton" Content="下载到全局资源目录"
                                 HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"
                                 IsEnabled="False" Click="CommunityDownload_Click" Margin="0,8,0,0"/>
