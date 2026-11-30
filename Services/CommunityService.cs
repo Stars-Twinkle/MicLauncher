@@ -14,6 +14,8 @@ public sealed class CommunityItem
     public long Downloads { get; init; }
     public string IconUrl { get; init; } = "";
     public string Type { get; init; } = "mod";
+    public List<string> Tags { get; init; } = new();
+    public string Compatibility { get; init; } = "";
     public string Meta => (Source == "curseforge" ? "CurseForge" : "Modrinth") + "  ·  " +
                           (Downloads >= 1_000_000 ? $"{Downloads / 1_000_000d:0.0}M" :
                            Downloads >= 1_000 ? $"{Downloads / 1_000d:0.0}K" : Downloads.ToString());
@@ -53,6 +55,12 @@ public sealed class CommunityService
         if (!doc.RootElement.TryGetProperty("hits", out var hits)) return result;
         foreach (var hit in hits.EnumerateArray())
         {
+            var categories = ReadStrings(hit, "display_categories");
+            if (categories.Count == 0) categories = ReadStrings(hit, "categories");
+            var loaders = categories.Where(IsLoader).Select(LoaderLabel).Distinct().ToList();
+            var tags = categories.Where(x => !IsLoader(x)).Select(LocalizeTag)
+                .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().Take(6).ToList();
+            var versions = ReadStrings(hit, "versions");
             result.Add(new CommunityItem
             {
                 Source = "modrinth",
@@ -62,7 +70,9 @@ public sealed class CommunityService
                 Author = Get(hit, "author"),
                 Downloads = hit.TryGetProperty("downloads", out var d) ? d.GetInt64() : 0,
                 IconUrl = Get(hit, "icon_url"),
-                Type = type
+                Type = type,
+                Tags = tags,
+                Compatibility = BuildCompatibility(loaders, versions)
             });
         }
         return result;
@@ -108,6 +118,30 @@ public sealed class CommunityService
             var icon = "";
             if (hit.TryGetProperty("logo", out var logo) && logo.ValueKind == JsonValueKind.Object)
                 icon = Get(logo, "url");
+            var tags = new List<string>();
+            if (hit.TryGetProperty("categories", out var categories) && categories.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var category in categories.EnumerateArray())
+                {
+                    var slug = Get(category, "slug");
+                    var name = Get(category, "name");
+                    var label = LocalizeTag(string.IsNullOrWhiteSpace(slug) ? name : slug);
+                    if (!string.IsNullOrWhiteSpace(label)) tags.Add(label);
+                }
+            }
+            var loaders = new List<string>();
+            var versions = new List<string>();
+            if (hit.TryGetProperty("latestFilesIndexes", out var indexes) &&
+                indexes.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var index in indexes.EnumerateArray())
+                {
+                    var loaderName = LoaderLabelFromCurse(GetInt(index, "modLoader"));
+                    if (!string.IsNullOrWhiteSpace(loaderName) && !loaders.Contains(loaderName)) loaders.Add(loaderName);
+                    var version = Get(index, "gameVersion");
+                    if (!string.IsNullOrWhiteSpace(version) && !versions.Contains(version)) versions.Add(version);
+                }
+            }
             result.Add(new CommunityItem
             {
                 Source = "curseforge",
@@ -117,7 +151,9 @@ public sealed class CommunityService
                 Author = author,
                 Downloads = hit.TryGetProperty("downloadCount", out var d) ? d.GetInt64() : 0,
                 IconUrl = icon,
-                Type = type
+                Type = type,
+                Tags = tags.Distinct().Take(6).ToList(),
+                Compatibility = BuildCompatibility(loaders, versions)
             });
         }
         return result;
@@ -206,6 +242,85 @@ public sealed class CommunityService
         }
         return result;
     }
+
+    private static List<string> ReadStrings(JsonElement element, string property)
+    {
+        if (!element.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.Array)
+            return new List<string>();
+        return value.EnumerateArray().Select(x => x.GetString() ?? "")
+            .Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+    }
+
+    private static bool IsLoader(string value) => value.ToLowerInvariant() is
+        "fabric" or "forge" or "neoforge" or "quilt";
+
+    private static string LoaderLabel(string value) => value.ToLowerInvariant() switch
+    {
+        "fabric" => "Fabric",
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        "quilt" => "Quilt",
+        _ => value
+    };
+
+    private static string LoaderLabelFromCurse(int type) => type switch
+    {
+        1 => "Forge",
+        4 => "Fabric",
+        5 => "Quilt",
+        6 => "NeoForge",
+        _ => ""
+    };
+
+    private static string LocalizeTag(string value) => value.ToLowerInvariant() switch
+    {
+        "multiplayer" => "多人",
+        "optimization" => "性能优化",
+        "lightweight" => "轻量",
+        "adventure" => "冒险",
+        "magic" => "魔法",
+        "technology" => "科技",
+        "storage" => "存储",
+        "worldgen" => "世界生成",
+        "decoration" => "装饰",
+        "library" => "库",
+        "utility" => "实用",
+        "equipment" => "装备",
+        "mobs" => "生物",
+        "food" => "食物",
+        "game-mechanics" => "游戏机制",
+        "transportation" => "交通",
+        "cursed" => "邪门",
+        "challenging" => "挑战",
+        "quests" => "任务",
+        "combat" => "战斗",
+        "hardcore" => "硬核",
+        "survival" => "生存",
+        "datapack" => "数据包",
+        "world" => "世界",
+        "biomes" => "生物群系",
+        "dimensions" => "维度",
+        "structures" => "结构",
+        "client" => "客户端",
+        "server" => "服务端",
+        _ => value
+    };
+
+    private static string BuildCompatibility(IEnumerable<string> loaders, IEnumerable<string> versions)
+    {
+        var loaderText = string.Join("/", loaders.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct());
+        Version? min = null;
+        foreach (var raw in versions)
+        {
+            var clean = raw.Split('-')[0];
+            if (Version.TryParse(clean, out var parsed) && (min is null || parsed < min)) min = parsed;
+        }
+        var versionText = min is null ? "" : $"{min.Major}.{min.Minor}+";
+        return string.Join(" ", new[] { loaderText, versionText }.Where(x => !string.IsNullOrWhiteSpace(x)));
+    }
+
+    private static int GetInt(JsonElement element, string property)
+        => element.TryGetProperty(property, out var value) && value.TryGetInt32(out var number) ? number : 0;
 
     private static int LoaderType(string? loader) => loader?.ToLowerInvariant() switch
     {
