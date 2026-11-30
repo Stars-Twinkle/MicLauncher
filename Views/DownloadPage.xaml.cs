@@ -267,9 +267,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 case "neoforge":
                     _loaderOptions = await _state.Versions.GetNeoForgeVersionsAsync(gameVersion, ct);
                     break;
-                case "optifine":
-                    _loaderOptions = new List<LoaderVersionInfo>();
-                    break;
             }
 
             if (ct.IsCancellationRequested) return;
@@ -324,7 +321,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 "quilt" => "安装 Quilt",
                 "forge" => "安装 Forge",
                 "neoforge" => "安装 NeoForge",
-                "optifine" => "安装 OptiFine",
                 _ => "下载并安装"
             };
             if (_selectedLoader is null) InstallButton.IsEnabled = false;
@@ -403,12 +399,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             _shell.Toast("尚未选择加载器版本", "请先选择要安装的加载器版本。", ToastKind.Info);
             return;
         }
-        if (_loaderKind == "optifine")
-        {
-            _shell.Toast("OptiFine 暂无自动安装", "先完成四件套，再接入 OptiFine 安装器。", ToastKind.Info);
-            return;
-        }
-
         if (_loaderKind == "vanilla" && _state.InstalledVersions.Any(x =>
                 x.Id.Equals(_selected.Id, StringComparison.OrdinalIgnoreCase) && x.Loader == "原版"))
         {

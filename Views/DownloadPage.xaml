@@ -11,7 +11,7 @@
         <Grid>
             <StackPanel>
                 <TextBlock Text="下载游戏" Style="{StaticResource PageTitleStyle}"/>
-                <TextBlock Text="选择版本，并在同一次安装中附加加载器或 OptiFine。"
+                <TextBlock Text="选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。"
                            Style="{StaticResource PageSubtitleStyle}"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="8">
@@ -211,7 +211,6 @@
                                             <ComboBoxItem Content="Quilt" Tag="quilt"/>
                                             <ComboBoxItem Content="Forge" Tag="forge"/>
                                             <ComboBoxItem Content="NeoForge" Tag="neoforge"/>
-                                            <ComboBoxItem Content="OptiFine" Tag="optifine"/>
                                         </ComboBox>
                                         <TextBlock Grid.Column="1" Text="加载器" FontSize="10"
                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
