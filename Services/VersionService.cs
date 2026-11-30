@@ -97,9 +97,12 @@ public sealed class VersionService
     private readonly Dictionary<string, (VersionManifest Manifest, DateTime Fetched)> _manifests = new();
     private readonly object _manifestGate = new();
 
-    public VersionService(ConfigService config)
+    private readonly JavaService? _java;
+
+    public VersionService(ConfigService config, JavaService? java = null)
     {
         _config = config;
+        _java = java;
     }
 
     public string MinecraftDirectory => _config.Settings.GameDirectory;
@@ -489,6 +492,248 @@ public sealed class VersionService
         {
             throw;
         }
+    }
+
+    public async Task<List<LoaderVersionInfo>> GetForgeVersionsAsync(string mcVersion, CancellationToken ct = default)
+    {
+        var result = new List<LoaderVersionInfo>();
+        try
+        {
+            var json = await HttpService.GetRawAsync(
+                "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", null, ct)
+                .ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("promos", out var promos)) return result;
+            foreach (var key in new[] { mcVersion + "-recommended", mcVersion + "-latest" })
+            {
+                if (!promos.TryGetProperty(key, out var value)) continue;
+                var version = value.GetString() ?? "";
+                if (string.IsNullOrWhiteSpace(version) || result.Any(x => x.Version == version)) continue;
+                result.Add(new LoaderVersionInfo
+                {
+                    Version = version,
+                    Label = $"Forge {version}" + (key.EndsWith("-recommended") ? "  ·  推荐" : "  ·  最新"),
+                    Stable = key.EndsWith("-recommended")
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"获取 Forge 版本失败：{mcVersion}", ex);
+        }
+        return result;
+    }
+
+    public async Task<List<LoaderVersionInfo>> GetNeoForgeVersionsAsync(string mcVersion, CancellationToken ct = default)
+    {
+        var result = new List<LoaderVersionInfo>();
+        try
+        {
+            var parts = mcVersion.Split('.');
+            if (parts.Length < 2) return result;
+            var prefix = parts[0] == "1" && parts.Length >= 3
+                ? $"{parts[1]}.{parts[2]}."
+                : $"{parts[0]}.{parts[1]}.";
+            var json = await HttpService.GetRawAsync(
+                "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge", null, ct)
+                .ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("versions", out var versions)) return result;
+            foreach (var item in versions.EnumerateArray())
+            {
+                var version = item.GetString() ?? "";
+                if (!version.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                result.Add(new LoaderVersionInfo { Version = version, Label = $"NeoForge {version}", Stable = true });
+            }
+            if (result.Count == 0)
+            {
+                var xml = await HttpService.GetRawAsync(
+                    "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml", null, ct)
+                    .ConfigureAwait(false);
+                foreach (System.Text.RegularExpressions.Match match in
+                         System.Text.RegularExpressions.Regex.Matches(xml, "<version>([^<]+)</version>"))
+                {
+                    var version = match.Groups[1].Value.Trim();
+                    if (!version.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    result.Add(new LoaderVersionInfo { Version = version, Label = $"NeoForge {version}", Stable = true });
+                }
+            }
+            result = result.OrderByDescending(x => x.Version, StringComparer.OrdinalIgnoreCase).Take(20).ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"获取 NeoForge 版本失败：{mcVersion}", ex);
+        }
+        return result;
+    }
+
+    public async Task<List<LoaderVersionInfo>> GetQuiltLoadersAsync(string mcVersion, CancellationToken ct = default)
+    {
+        var result = new List<LoaderVersionInfo>();
+        try
+        {
+            var url = $"https://meta.quiltmc.org/v3/versions/loader/{Uri.EscapeDataString(mcVersion)}";
+            var json = await HttpService.GetRawAsync(url, null, ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (!item.TryGetProperty("loader", out var loader)) continue;
+                var version = loader.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
+                var stable = loader.TryGetProperty("stable", out var s) && s.GetBoolean();
+                if (string.IsNullOrWhiteSpace(version)) continue;
+                result.Add(new LoaderVersionInfo
+                {
+                    Version = version,
+                    Label = $"Quilt {version}" + (stable ? "  ·  稳定版" : "  ·  测试版"),
+                    Stable = stable
+                });
+            }
+            result = result.OrderByDescending(x => x.Stable)
+                .ThenByDescending(x => x.Version, StringComparer.OrdinalIgnoreCase).Take(30).ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"获取 Quilt 版本失败：{mcVersion}", ex);
+        }
+        return result;
+    }
+
+    public async Task<InstalledVersion> InstallQuiltAsync(string gameVersion, string loaderVersion,
+        IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
+    {
+        var reporter = new ProgressReporter(progress);
+        reporter.Report("准备 Quilt", "正在获取加载器档案…", 0.01, 0, 0);
+        var summary = await FindSummaryAsync(gameVersion, ct).ConfigureAwait(false);
+        var vanillaDir = Path.Combine(VersionsDirectory, gameVersion);
+        if (!File.Exists(Path.Combine(vanillaDir, gameVersion + ".json")))
+            await InstallVanillaAsync(summary, new Progress<InstallProgress>(p =>
+                reporter.Report("安装原版 " + gameVersion, p.Detail, p.Fraction * 0.78, p.BytesDone, p.BytesTotal)),
+                ct).ConfigureAwait(false);
+
+        var url = $"https://meta.quiltmc.org/v3/versions/loader/{Uri.EscapeDataString(gameVersion)}/" +
+                  $"{Uri.EscapeDataString(loaderVersion)}/profile/json";
+        var profileJson = await HttpService.GetRawAsync(url, null, ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(profileJson);
+        var profileId = doc.RootElement.TryGetProperty("id", out var idEl)
+            ? idEl.GetString()
+            : $"quilt-loader-{loaderVersion}-{gameVersion}";
+        profileId ??= $"quilt-loader-{loaderVersion}-{gameVersion}";
+        var detail = JsonSerializer.Deserialize<VersionDetail>(profileJson)
+                     ?? throw new InvalidOperationException("Quilt 返回了无效的版本档案。");
+
+        var versionDir = Path.Combine(VersionsDirectory, profileId);
+        Directory.CreateDirectory(versionDir);
+        MarkInstalling(versionDir);
+        await File.WriteAllTextAsync(Path.Combine(versionDir, profileId + ".json"), profileJson, Encoding.UTF8, ct)
+            .ConfigureAwait(false);
+
+        var tasks = new List<DownloadTask>();
+        foreach (var library in detail.Libraries.Where(x => RuleEvaluator.IsAllowed(x.Rules)))
+        {
+            var artifact = library.Downloads?.Artifact;
+            var path = artifact?.Path ?? library.MavenPath;
+            var baseUrl = library.Url;
+            if (string.IsNullOrWhiteSpace(baseUrl) && artifact is not null) baseUrl = artifact.Url;
+            if (string.IsNullOrWhiteSpace(baseUrl)) baseUrl = "https://maven.quiltmc.org/repository/release/";
+            if (artifact?.Url is { Length: > 0 } direct)
+                tasks.Add(new DownloadTask(direct, Path.Combine(LibrariesDirectory, path.Replace('/', '\\')),
+                    artifact.Size, artifact.Sha1, "Quilt 运行库"));
+            else
+                tasks.Add(new DownloadTask(baseUrl.TrimEnd('/') + "/" + path,
+                    Path.Combine(LibrariesDirectory, path.Replace('/', '\\')), artifact?.Size ?? 0,
+                    artifact?.Sha1 ?? "", "Quilt 运行库"));
+        }
+        reporter.SetEstimatedBytes(tasks.Sum(x => x.Size));
+        await DownloadFilesAsync(tasks, "下载 Quilt 运行库", 0.80, 0.99, reporter, ct).ConfigureAwait(false);
+        MarkComplete(versionDir);
+        reporter.Report("安装完成", $"Quilt {loaderVersion} 已安装", 1.0, reporter.BytesDone, reporter.BytesTotal);
+        return (await ScanInstalledAsync(ct).ConfigureAwait(false)).FirstOrDefault(x => x.Id == profileId)
+               ?? new InstalledVersion
+               {
+                   Id = profileId, DisplayName = profileId, Loader = "Quilt", InheritsFrom = gameVersion,
+                   VersionJson = Path.Combine(versionDir, profileId + ".json")
+               };
+    }
+
+    public async Task<InstalledVersion> InstallForgeAsync(VersionSummary summary, string forgeVersion,
+        IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
+        => await InstallWithInstallerAsync(summary, "Forge", forgeVersion, ct, progress).ConfigureAwait(false);
+
+    public async Task<InstalledVersion> InstallNeoForgeAsync(VersionSummary summary, string neoVersion,
+        IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
+        => await InstallWithInstallerAsync(summary, "NeoForge", neoVersion, ct, progress).ConfigureAwait(false);
+
+    private async Task<InstalledVersion> InstallWithInstallerAsync(VersionSummary summary, string loader,
+        string loaderVersion, CancellationToken ct, IProgress<InstallProgress>? progress)
+    {
+        var reporter = new ProgressReporter(progress);
+        reporter.Report($"安装 {loader}", "正在准备基础版本…", 0.02, 0, 0);
+        var versionJson = Path.Combine(VersionsDirectory, summary.Id, summary.Id + ".json");
+        if (!File.Exists(versionJson))
+            await InstallVanillaAsync(summary, new Progress<InstallProgress>(p =>
+                reporter.Report("安装原版 " + summary.Id, p.Detail, p.Fraction * 0.5, p.BytesDone, p.BytesTotal)),
+                ct).ConfigureAwait(false);
+
+        var resolved = await ResolveAsync(summary.Id, ct).ConfigureAwait(false);
+        var java = _java?.ChooseBest(resolved.JavaMajor, _config.Settings.JavaPath)
+                   ?? throw new InvalidOperationException("没有可用的 Java，无法运行安装器。");
+
+        var isNeo = loader == "NeoForge";
+        var fileName = isNeo
+            ? $"neoforge-{loaderVersion}-installer.jar"
+            : $"forge-{summary.Id}-{loaderVersion}-installer.jar";
+        var url = isNeo
+            ? $"https://maven.neoforged.net/releases/net/neoforged/neoforge/{loaderVersion}/{fileName}"
+            : $"https://maven.minecraftforge.net/net/minecraftforge/forge/{summary.Id}-{loaderVersion}/{fileName}";
+        var installer = Path.Combine(ConfigService.CacheDirectory, "installers", fileName);
+        await DownloadFilesAsync(new List<DownloadTask>
+        {
+            new(url, installer, 0, "", loader + " 安装器")
+        }, $"下载 {loader} 安装器", 0.5, 0.62, reporter, ct).ConfigureAwait(false);
+
+        var profiles = Path.Combine(MinecraftDirectory, "launcher_profiles.json");
+        if (!File.Exists(profiles))
+            await File.WriteAllTextAsync(profiles,
+                "{\"profiles\":{},\"settings\":{},\"version\":3}", Encoding.UTF8, ct).ConfigureAwait(false);
+
+        reporter.Report($"正在运行 {loader} 安装器", "安装器会补齐自身运行库…", 0.65, 0, 0);
+        var psi = new ProcessStartInfo(java.Path)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            WorkingDirectory = MinecraftDirectory
+        };
+        psi.ArgumentList.Add("-jar");
+        psi.ArgumentList.Add(installer);
+        psi.ArgumentList.Add("--installClient");
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("无法启动安装器。");
+        var output = new StringBuilder();
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) output.AppendLine(e.Data); };
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) output.AppendLine(e.Data); };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        var exitTask = process.WaitForExitAsync(ct);
+        var finished = await Task.WhenAny(exitTask, Task.Delay(TimeSpan.FromMinutes(15), ct)).ConfigureAwait(false);
+        if (finished != exitTask)
+        {
+            try { process.Kill(true); } catch { }
+            throw new TimeoutException($"{loader} 安装器运行超时。");
+        }
+        await exitTask.ConfigureAwait(false);
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException(
+                $"{loader} 安装器退出码 {process.ExitCode}。\r\n{output.ToString()[^Math.Min(2000, output.Length)..]}");
+
+        var installed = (await ScanInstalledAsync(ct).ConfigureAwait(false))
+            .FirstOrDefault(x => x.InheritsFrom.Equals(summary.Id, StringComparison.OrdinalIgnoreCase) &&
+                                 x.Loader.Equals(loader, StringComparison.OrdinalIgnoreCase));
+        if (installed is null)
+            throw new InvalidOperationException($"{loader} 安装器结束，但没有找到生成的版本。");
+        MarkComplete(Path.Combine(VersionsDirectory, installed.Id));
+        reporter.Report("安装完成", $"{loader} {loaderVersion} 已安装", 1.0, 0, 0);
+        return installed;
     }
 
     public async Task<List<InstalledVersion>> ScanInstalledAsync(CancellationToken ct = default)

@@ -99,7 +99,7 @@ public sealed class AppState : INotifyPropertyChanged
     public async Task InitializeAsync()
     {
         Config.Load();
-        Versions = new VersionService(Config);
+        Versions = new VersionService(Config, Java);
         Launcher = new LaunchService(Config, Versions, Java, Auth);
 
         Accounts.Clear();

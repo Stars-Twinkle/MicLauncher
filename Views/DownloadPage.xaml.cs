@@ -28,20 +28,20 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private VersionSummary? _selected;
     private VersionDetail? _detail;
     private bool _loaded;
-    private bool _fabricMode;
     private bool _filtering;
     private bool _installing;
     private CancellationTokenSource? _detailCts;
-    private List<FabricLoaderVersion> _loaders = new();
-    private FabricLoaderVersion? _selectedLoader;
-    private string _loaderGame = "";
+    private string _loaderKind = "vanilla";
+    private List<LoaderVersionInfo> _loaderOptions = new();
+    private LoaderVersionInfo? _selectedLoader;
+    private string _loaderKey = "";
 
     public DownloadPage()
     {
         InitializeComponent();
         VersionList.ItemsSource = _rows;
-        ModeSelector.SelectedItem = ModeSelector.Items[0];
         FilterCombo.SelectedIndex = 0;
+        LoaderKindCombo.SelectedIndex = 0;
     }
 
     public async Task OnShownAsync()
@@ -115,7 +115,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             {
                 if (!string.IsNullOrWhiteSpace(query) && !v.Id.Contains(query, StringComparison.OrdinalIgnoreCase))
                     return false;
-                if (_fabricMode) return v.Type == "release";
                 return filter switch
                 {
                     "all" => true,
@@ -210,10 +209,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             var javaMajor = detail.JavaVersion?.MajorVersion ?? 8;
             JavaBadgeText.Text = $"JAVA {javaMajor}+";
             DetailSize.Text = FormatBytes(EstimateSize(detail));
-            DetailNote.Text = _fabricMode
-                ? "安装时会先补全基础版本，再将 Fabric Loader 写入独立版本目录，不修改原版文件。"
-                : "将自动下载客户端、运行库、资源索引与全部资源文件。重复安装会自动跳过已完整的文件。";
-            if (_fabricMode) await LoadFabricLoadersAsync(summary.Id, cts.Token);
+            DetailNote.Text = "选择加载器后，会在同一次安装中补齐原版、加载器和运行库，不单独下载加载器。";
+            await RefreshLoaderOptionsAsync(summary.Id, cts.Token);
             UpdateInstallButton();
         }
         catch (OperationCanceledException)
@@ -230,48 +227,69 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
     }
 
-    private async Task LoadFabricLoadersAsync(string gameVersion, CancellationToken ct)
+    private async Task RefreshLoaderOptionsAsync(string gameVersion, CancellationToken ct)
     {
-        if (_loaderGame == gameVersion && _loaders.Count > 0)
-        {
-            UpdateLoaderSelection();
-            return;
-        }
-
-        LoaderCombo.ItemsSource = null;
-        LoaderCombo.PlaceholderText = "正在获取加载器版本…";
-        _loaders = new List<FabricLoaderVersion>();
+        _loaderOptions = new List<LoaderVersionInfo>();
         _selectedLoader = null;
+        _loaderKey = "";
+        LoaderVersionCombo.ItemsSource = null;
+        LoaderVersionCombo.Visibility = _loaderKind == "vanilla" ? Visibility.Collapsed : Visibility.Visible;
+        if (_loaderKind == "vanilla") return;
+
+        LoaderVersionCombo.PlaceholderText = "正在获取加载器版本…";
+        LoaderVersionCombo.IsEnabled = false;
         try
         {
-            var loaders = await _state.Versions.GetFabricLoadersAsync(gameVersion, ct);
+            switch (_loaderKind)
+            {
+                case "fabric":
+                {
+                    var loaders = await _state.Versions.GetFabricLoadersAsync(gameVersion, ct);
+                    _loaderOptions = loaders.Where(x => x.Loader is not null)
+                        .OrderByDescending(x => x.Loader!.Stable)
+                        .ThenByDescending(x => Version.TryParse(x.Loader!.Version.Split('+')[0], out var v)
+                            ? v
+                            : new Version(0, 0))
+                        .Select(x => new LoaderVersionInfo
+                        {
+                            Version = x.Loader!.Version,
+                            Label = $"Fabric {x.Loader.Version}" + (x.Loader.Stable ? "  ·  稳定版" : "  ·  测试版"),
+                            Stable = x.Loader.Stable
+                        }).Take(30).ToList();
+                    break;
+                }
+                case "quilt":
+                    _loaderOptions = await _state.Versions.GetQuiltLoadersAsync(gameVersion, ct);
+                    break;
+                case "forge":
+                    _loaderOptions = await _state.Versions.GetForgeVersionsAsync(gameVersion, ct);
+                    break;
+                case "neoforge":
+                    _loaderOptions = await _state.Versions.GetNeoForgeVersionsAsync(gameVersion, ct);
+                    break;
+                case "optifine":
+                    _loaderOptions = new List<LoaderVersionInfo>();
+                    break;
+            }
+
             if (ct.IsCancellationRequested) return;
-            _loaders = loaders.Where(x => x.Loader is not null)
-                .OrderByDescending(x => x.Loader!.Stable)
-                .ThenByDescending(x => Version.TryParse(x.Loader!.Version.Split('+')[0], out var v) ? v : new Version(0, 0))
-                .Select(x => x.Loader!)
-                .ToList();
-            _selectedLoader = _loaders.FirstOrDefault(x => x.Stable) ?? _loaders.FirstOrDefault();
-            var labels = _loaders.Take(30).Select(x => $"Fabric {x.Version}" + (x.Stable ? "  ·  稳定版" : "  ·  测试版")).ToList();
-            LoaderCombo.ItemsSource = labels;
-            LoaderCombo.SelectedIndex = 0;
-            LoaderCombo.PlaceholderText = "选择加载器版本";
-            _loaderGame = gameVersion;
-            UpdateLoaderSelection();
+            _selectedLoader = _loaderOptions.FirstOrDefault(x => x.Stable) ?? _loaderOptions.FirstOrDefault();
+            LoaderVersionCombo.ItemsSource = _loaderOptions.Select(x => x.Label).ToList();
+            LoaderVersionCombo.SelectedIndex = _selectedLoader is null ? -1 : 0;
+            LoaderVersionCombo.IsEnabled = _loaderOptions.Count > 0;
+            LoaderVersionCombo.PlaceholderText = _loaderOptions.Count == 0
+                ? "该版本没有可用的加载器"
+                : "选择加载器版本";
+            _loaderKey = gameVersion + "|" + _loaderKind;
+            UpdateInstallButton();
         }
         catch (Exception ex)
         {
             if (ct.IsCancellationRequested) return;
-            LoaderCombo.PlaceholderText = "加载器列表获取失败";
-            Log.Warn("获取 Fabric 加载器失败", ex);
+            LoaderVersionCombo.PlaceholderText = "加载器列表获取失败";
+            Log.Warn($"获取 {_loaderKind} 加载器失败", ex);
+            UpdateInstallButton();
         }
-    }
-
-    private void UpdateLoaderSelection()
-    {
-        if (_selectedLoader is null) return;
-        var index = _loaders.IndexOf(_selectedLoader);
-        if (index >= 0 && LoaderCombo.SelectedIndex != index) LoaderCombo.SelectedIndex = index;
     }
 
     private static long EstimateSize(VersionDetail detail)
@@ -298,9 +316,17 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     {
         if (_installing) return;
         InstallButton.IsEnabled = _detail is not null && _selected is not null;
-        if (_fabricMode)
+        if (_loaderKind != "vanilla")
         {
-            InstallButton.Content = "安装 Fabric";
+            InstallButton.Content = _loaderKind switch
+            {
+                "fabric" => "安装 Fabric",
+                "quilt" => "安装 Quilt",
+                "forge" => "安装 Forge",
+                "neoforge" => "安装 NeoForge",
+                "optifine" => "安装 OptiFine",
+                _ => "下载并安装"
+            };
             if (_selectedLoader is null) InstallButton.IsEnabled = false;
             return;
         }
@@ -332,19 +358,19 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         await ShowDetailAsync();
     }
 
-    private void ModeSelector_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private async void LoaderKindCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        _fabricMode = sender.SelectedItem == sender.Items[1];
-        FabricPanel.Visibility = _fabricMode ? Visibility.Visible : Visibility.Collapsed;
-        FilterCombo.IsEnabled = !_fabricMode;
-        if (!_loaded) return;
-        ApplyFilter();
+        if (!_loaded || _selected is null) return;
+        _loaderKind = (LoaderKindCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "vanilla";
+        _detailCts?.Cancel();
+        _detailCts = new CancellationTokenSource();
+        await RefreshLoaderOptionsAsync(_selected.Id, _detailCts.Token);
+        UpdateInstallButton();
     }
 
     private void FilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_loaded) return;
-        ApplyFilter();
+        if (_loaded) ApplyFilter();
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -352,12 +378,12 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         if (_loaded) ApplyFilter();
     }
 
-    private void LoaderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void LoaderVersionCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var index = LoaderCombo.SelectedIndex;
-        if (index >= 0 && index < _loaders.Count)
+        var index = LoaderVersionCombo.SelectedIndex;
+        if (index >= 0 && index < _loaderOptions.Count)
         {
-            _selectedLoader = _loaders[index];
+            _selectedLoader = _loaderOptions[index];
             UpdateInstallButton();
         }
     }
@@ -372,13 +398,18 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private async void Install_Click(object sender, RoutedEventArgs e)
     {
         if (_installing || _selected is null || _detail is null) return;
-        if (_fabricMode && _selectedLoader is null)
+        if (_loaderKind != "vanilla" && _selectedLoader is null)
         {
-            _shell.Toast("尚未选择加载器", "请先选择 Fabric Loader 版本。", ToastKind.Info);
+            _shell.Toast("尚未选择加载器版本", "请先选择要安装的加载器版本。", ToastKind.Info);
+            return;
+        }
+        if (_loaderKind == "optifine")
+        {
+            _shell.Toast("OptiFine 暂无自动安装", "先完成四件套，再接入 OptiFine 安装器。", ToastKind.Info);
             return;
         }
 
-        if (!_fabricMode && _state.InstalledVersions.Any(x =>
+        if (_loaderKind == "vanilla" && _state.InstalledVersions.Any(x =>
                 x.Id.Equals(_selected.Id, StringComparison.OrdinalIgnoreCase) && x.Loader == "原版"))
         {
             var again = await _shell.ConfirmAsync("重新安装版本",
@@ -389,8 +420,19 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
 
         _installing = true;
         InstallButton.Visibility = Visibility.Collapsed;
-        var title = _fabricMode ? $"正在安装 Fabric · {_selected.Id}" : $"正在下载 {_selected.Id}";
-        var task = _shell.ShowTaskProgress(title, cancelable: true, "正在准备下载…");
+        var loaderLabel = _loaderKind == "vanilla" ? "" :
+            _loaderKind switch
+            {
+                "fabric" => "Fabric",
+                "quilt" => "Quilt",
+                "forge" => "Forge",
+                "neoforge" => "NeoForge",
+                _ => _loaderKind
+            };
+        var title = _loaderKind == "vanilla"
+            ? $"正在下载 {_selected.Id}"
+            : $"正在安装 {loaderLabel} · {_selected.Id}";
+        var task = _shell.ShowTaskProgress(title, cancelable: true, "正在准备…");
         var ct = task.Token;
 
         var progress = new Progress<InstallProgress>(p =>
@@ -406,24 +448,37 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
 
         try
         {
-            if (_fabricMode)
+            InstalledVersion? installed = null;
+            switch (_loaderKind)
             {
-                var installed = await _state.Versions.InstallFabricAsync(_selected.Id, _selectedLoader!.Version,
-                    progress, ct);
-                _state.Settings.SelectedVersionId = installed.Id;
-                await _state.RefreshVersionsAsync();
-                task.Complete("Fabric 安装完成", $"{_selected.Id} · Fabric {_selectedLoader.Version}");
-                _shell.Toast("Fabric 安装完成", $"{_selected.Id} · Fabric {_selectedLoader.Version}", ToastKind.Success);
-            }
-            else
-            {
-                await _state.Versions.InstallVanillaAsync(_selected, progress, ct);
-                _state.Settings.SelectedVersionId = _selected.Id;
-                await _state.RefreshVersionsAsync();
-                task.Complete("安装完成", $"{_selected.Id} 已准备就绪，可以启动游戏。");
-                _shell.Toast("安装完成", $"{_selected.Id} 已准备就绪，可以启动游戏。", ToastKind.Success);
+                case "fabric":
+                    installed = await _state.Versions.InstallFabricAsync(_selected.Id, _selectedLoader!.Version,
+                        progress, ct);
+                    break;
+                case "quilt":
+                    installed = await _state.Versions.InstallQuiltAsync(_selected.Id, _selectedLoader!.Version,
+                        progress, ct);
+                    break;
+                case "forge":
+                    installed = await _state.Versions.InstallForgeAsync(_selected, _selectedLoader!.Version,
+                        progress, ct);
+                    break;
+                case "neoforge":
+                    installed = await _state.Versions.InstallNeoForgeAsync(_selected, _selectedLoader!.Version,
+                        progress, ct);
+                    break;
+                default:
+                    await _state.Versions.InstallVanillaAsync(_selected, progress, ct);
+                    break;
             }
 
+            _state.Settings.SelectedVersionId = installed?.Id ?? _selected.Id;
+            await _state.RefreshVersionsAsync();
+            var detailText = installed is null
+                ? $"{_selected.Id} 已准备就绪，可以启动游戏。"
+                : $"{installed.DisplayName} 已准备就绪，可以启动游戏。";
+            task.Complete("安装完成", detailText);
+            _shell.Toast("安装完成", detailText, ToastKind.Success);
             ApplyFilter();
         }
         catch (OperationCanceledException)

@@ -11,7 +11,7 @@
         <Grid>
             <StackPanel>
                 <TextBlock Text="下载游戏" Style="{StaticResource PageTitleStyle}"/>
-                <TextBlock Text="从 Mojang 官方清单安装原版，或为游戏安装 Fabric 加载器。"
+                <TextBlock Text="选择版本，并在同一次安装中附加加载器或 OptiFine。"
                            Style="{StaticResource PageSubtitleStyle}"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="8">
@@ -32,25 +32,15 @@
 
         <Grid Grid.Row="1" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <SelectorBar x:Name="ModeSelector" SelectionChanged="ModeSelector_SelectionChanged">
-                <SelectorBarItem Text="原版游戏">
-                    <SelectorBarItem.Icon><FontIcon Glyph="&#xE7B8;"/></SelectorBarItem.Icon>
-                </SelectorBarItem>
-                <SelectorBarItem Text="Fabric 加载器">
-                    <SelectorBarItem.Icon><FontIcon Glyph="&#xE74C;"/></SelectorBarItem.Icon>
-                </SelectorBarItem>
-            </SelectorBar>
-
-            <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="搜索版本号…"
+            <TextBox x:Name="SearchBox" Grid.Column="0" PlaceholderText="搜索版本号…"
                      TextChanged="SearchBox_TextChanged" FontSize="12" VerticalAlignment="Center"
                      MaxWidth="280" HorizontalAlignment="Left" MinWidth="220"/>
-            <ComboBox x:Name="FilterCombo" Grid.Column="2" SelectedIndex="0" MinWidth="108"
+            <ComboBox x:Name="FilterCombo" Grid.Column="1" SelectedIndex="0" MinWidth="108"
                       VerticalAlignment="Center" SelectionChanged="FilterCombo_SelectionChanged">
                 <ComboBoxItem Content="正式版" Tag="release"/>
                 <ComboBoxItem Content="全部" Tag="all"/>
@@ -58,7 +48,7 @@
                 <ComboBoxItem Content="愚人节" Tag="april"/>
                 <ComboBoxItem Content="旧版" Tag="old"/>
             </ComboBox>
-            <TextBlock x:Name="VersionCount" Grid.Column="3" Text="正在获取清单…" FontSize="11"
+            <TextBlock x:Name="VersionCount" Grid.Column="2" Text="正在获取清单…" FontSize="11"
                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center"/>
         </Grid>
 
@@ -208,11 +198,28 @@
                                                HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
                                 </Grid>
 
-                                <StackPanel x:Name="FabricPanel" Visibility="Collapsed" Spacing="6" Margin="0,8,0,0">
-                                    <TextBlock Text="FABRIC 加载器" FontSize="9"
-                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                                    <ComboBox x:Name="LoaderCombo" HorizontalAlignment="Stretch"
-                                              PlaceholderText="获取加载器版本…" SelectionChanged="LoaderCombo_SelectionChanged"/>
+                                <StackPanel x:Name="LoaderPanel" Spacing="7" Margin="0,10,0,0">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="LoaderKindCombo" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="LoaderKindCombo_SelectionChanged">
+                                            <ComboBoxItem Content="原版" Tag="vanilla"/>
+                                            <ComboBoxItem Content="Fabric" Tag="fabric"/>
+                                            <ComboBoxItem Content="Quilt" Tag="quilt"/>
+                                            <ComboBoxItem Content="Forge" Tag="forge"/>
+                                            <ComboBoxItem Content="NeoForge" Tag="neoforge"/>
+                                            <ComboBoxItem Content="OptiFine" Tag="optifine"/>
+                                        </ComboBox>
+                                        <TextBlock Grid.Column="1" Text="加载器" FontSize="10"
+                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                   VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <ComboBox x:Name="LoaderVersionCombo" HorizontalAlignment="Stretch"
+                                              Visibility="Collapsed" PlaceholderText="获取加载器版本…"
+                                              SelectionChanged="LoaderVersionCombo_SelectionChanged"/>
                                 </StackPanel>
 
                                 <TextBlock x:Name="DetailNote" Margin="0,12,0,0" Style="{StaticResource MutedTextStyle}"

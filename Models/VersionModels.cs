@@ -15,6 +15,13 @@ public sealed class LatestVersions
     [JsonPropertyName("snapshot")] public string Snapshot { get; set; } = "";
 }
 
+public sealed class LoaderVersionInfo
+{
+    public string Version { get; init; } = "";
+    public string Label { get; init; } = "";
+    public bool Stable { get; init; }
+}
+
 public sealed class VersionSummary
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
