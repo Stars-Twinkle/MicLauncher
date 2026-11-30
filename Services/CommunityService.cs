@@ -21,13 +21,22 @@ public sealed class CommunityItem
                            Downloads >= 1_000 ? $"{Downloads / 1_000d:0.0}K" : Downloads.ToString());
 }
 
+public sealed class CommunityDependency
+{
+    public string ProjectId { get; init; } = "";
+    public string Name { get; set; } = "";
+    public bool Required { get; init; } = true;
+}
+
 public sealed class CommunityFile
 {
+    public string Source { get; init; } = "";
     public string Url { get; init; } = "";
     public string FileName { get; init; } = "";
     public string Version { get; init; } = "";
     public List<string> GameVersions { get; init; } = new();
     public List<string> Loaders { get; init; } = new();
+    public List<CommunityDependency> Dependencies { get; init; } = new();
     public string Label => string.IsNullOrWhiteSpace(Version) ? FileName : $"{Version}  ·  {FileName}";
 }
 
@@ -182,6 +191,17 @@ public sealed class CommunityService
             var loaders = new List<string>();
             if (version.TryGetProperty("loaders", out var ld) && ld.ValueKind == JsonValueKind.Array)
                 loaders.AddRange(ld.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
+            var dependencies = new List<CommunityDependency>();
+            if (version.TryGetProperty("dependencies", out var deps) && deps.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var dep in deps.EnumerateArray())
+                {
+                    if (Get(dep, "dependency_type") != "required") continue;
+                    var projectId = Get(dep, "project_id");
+                    if (string.IsNullOrWhiteSpace(projectId)) continue;
+                    dependencies.Add(new CommunityDependency { ProjectId = projectId });
+                }
+            }
             if (!version.TryGetProperty("files", out var files)) continue;
             foreach (var file in files.EnumerateArray())
             {
@@ -190,11 +210,64 @@ public sealed class CommunityService
                 if (string.IsNullOrWhiteSpace(fileUrl)) continue;
                 result.Add(new CommunityFile
                 {
-                    Url = fileUrl, FileName = Get(file, "filename"), Version = versionNumber,
-                    GameVersions = gameVersions, Loaders = loaders
+                    Source = "modrinth", Url = fileUrl, FileName = Get(file, "filename"), Version = versionNumber,
+                    GameVersions = gameVersions, Loaders = loaders, Dependencies = dependencies
                 });
                 break;
             }
+        }
+        return result;
+    }
+
+    private static readonly Dictionary<string, string> DependencyNameCache = new();
+
+    public async Task<List<CommunityDependency>> ResolveDependencyNamesAsync(CommunityFile file,
+        CancellationToken ct = default)
+    {
+        var result = new List<CommunityDependency>();
+        foreach (var dep in file.Dependencies.Where(x => x.Required))
+        {
+            var name = "";
+            var key = file.Source + ":" + dep.ProjectId;
+            lock (DependencyNameCache)
+            {
+                DependencyNameCache.TryGetValue(key, out name);
+            }
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                try
+                {
+                    if (file.Source == "curseforge")
+                    {
+                        var apiKey = App.State.Settings.CurseForgeApiKey;
+                        if (!string.IsNullOrWhiteSpace(apiKey))
+                        {
+                            using var request = new HttpRequestMessage(HttpMethod.Get,
+                                $"https://api.curseforge.com/v1/mods/{dep.ProjectId}");
+                            request.Headers.Add("x-api-key", apiKey);
+                            using var response = await Client.SendAsync(request, ct).ConfigureAwait(false);
+                            if (response.IsSuccessStatusCode)
+                            {
+                                using var doc = JsonDocument.Parse(
+                                    await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+                                if (doc.RootElement.TryGetProperty("data", out var data))
+                                    name = Get(data, "name");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        using var doc = JsonDocument.Parse(await Client.GetStringAsync(
+                            $"https://api.modrinth.com/v2/project/{Uri.EscapeDataString(dep.ProjectId)}", ct)
+                            .ConfigureAwait(false));
+                        name = Get(doc.RootElement, "title");
+                    }
+                }
+                catch { }
+                if (string.IsNullOrWhiteSpace(name)) name = dep.ProjectId;
+                lock (DependencyNameCache) DependencyNameCache[key] = name;
+            }
+            result.Add(new CommunityDependency { ProjectId = dep.ProjectId, Name = name });
         }
         return result;
     }
@@ -231,12 +304,23 @@ public sealed class CommunityService
                 var gameVersions = new List<string>();
                 if (file.TryGetProperty("gameVersions", out var gv) && gv.ValueKind == JsonValueKind.Array)
                     gameVersions.AddRange(gv.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != ""));
+                var dependencies = new List<CommunityDependency>();
+                if (file.TryGetProperty("dependencies", out var deps) && deps.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var dep in deps.EnumerateArray())
+                    {
+                        if (GetInt(dep, "relationType") != 3) continue;
+                        var projectId = GetInt(dep, "modId").ToString();
+                        if (projectId != "0") dependencies.Add(new CommunityDependency { ProjectId = projectId });
+                    }
+                }
                 result.Add(new CommunityFile
                 {
-                    Url = downloadUrl, FileName = fileName, Version = Get(file, "displayName"),
+                    Source = "curseforge", Url = downloadUrl, FileName = fileName, Version = Get(file, "displayName"),
                     GameVersions = gameVersions, Loaders = gameVersions
                         .Where(x => x is "Fabric" or "Forge" or "NeoForge" or "Quilt")
-                        .Select(x => x.ToLowerInvariant()).ToList()
+                        .Select(x => x.ToLowerInvariant()).ToList(),
+                    Dependencies = dependencies
                 });
             }
         }

@@ -287,8 +287,10 @@
                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
                     <TextBlock Text="游戏版本" FontSize="10.5" VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                    <ComboBox x:Name="CommunityVersionCombo" MinWidth="120" FontSize="11.5"
-                              SelectionChanged="CommunityFilter_SelectionChanged"/>
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Enabled" MaxWidth="560" VerticalAlignment="Center">
+                        <StackPanel x:Name="CommunityVersionBar" Orientation="Horizontal" Spacing="4"/>
+                    </ScrollViewer>
                     <TextBlock Text="加载器" FontSize="10.5" VerticalAlignment="Center" Margin="6,0,0,0"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                     <ComboBox x:Name="CommunityLoaderCombo" MinWidth="110" FontSize="11.5" SelectedIndex="0"
@@ -358,6 +360,8 @@
                         <ComboBox x:Name="CommunityFileCombo" HorizontalAlignment="Stretch"
                                   PlaceholderText="选择文件版本…" IsEnabled="False"
                                   SelectionChanged="CommunityFileCombo_SelectionChanged"/>
+                        <TextBlock x:Name="CommunityDependencyText" FontSize="10" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                         <Button x:Name="CommunityDownloadButton" Content="下载到全局资源目录"
                                 HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"
                                 IsEnabled="False" Click="CommunityDownload_Click" Margin="0,8,0,0"/>

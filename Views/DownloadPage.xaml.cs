@@ -42,6 +42,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private List<CommunityFile> _communityFiles = new();
     private CommunityFile? _communityFile;
     private CancellationTokenSource? _communityFilesCts;
+    private CancellationTokenSource? _dependencyCts;
+    private string _communityGameVersion = "";
 
     public DownloadPage()
     {
@@ -78,6 +80,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             _all = manifest.Versions;
             _loaded = true;
             _selected = null;
+            RefreshCommunityFilters();
             ApplyFilter();
             var preferred = _all.FirstOrDefault(x => x.Id == manifest.Latest.Release)
                             ?? _all.FirstOrDefault(x => x.Type == "release")
@@ -436,15 +439,56 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
 
     private void RefreshCommunityFilters()
     {
-        var versions = new List<string> { "全部版本" };
-        versions.AddRange(_state.InstalledVersions
-            .Select(x => string.IsNullOrWhiteSpace(x.InheritsFrom) ? x.Id : x.InheritsFrom)
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase));
-        var current = CommunityVersionCombo.SelectedItem as string;
-        CommunityVersionCombo.ItemsSource = versions;
-        CommunityVersionCombo.SelectedItem = versions.Contains(current ?? "") ? current : versions[0];
+        var versions = _all.Where(x => x.Type == "release").Select(x => MajorVersion(x.Id))
+            .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(12).ToList();
+        if (versions.Count == 0)
+            versions = _state.InstalledVersions
+                .Select(x => string.IsNullOrWhiteSpace(x.InheritsFrom) ? x.Id : x.InheritsFrom)
+                .Select(MajorVersion).Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList();
+        RefreshCommunityVersionChips(versions);
+    }
+
+    private static string MajorVersion(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || id.Contains('w') || id.Contains("pre", StringComparison.OrdinalIgnoreCase) ||
+            id.Contains("rc", StringComparison.OrdinalIgnoreCase) || id.StartsWith("b", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("a", StringComparison.OrdinalIgnoreCase)) return "";
+        var parts = id.TrimStart('v').Split('.');
+        if (parts.Length < 2) return "";
+        return parts[0] + "." + parts[1];
+    }
+
+    private void RefreshCommunityVersionChips(List<string> versions)
+    {
+        CommunityVersionBar.Children.Clear();
+        var values = new List<string> { "" };
+        values.AddRange(versions);
+        if (!values.Contains(_communityGameVersion)) _communityGameVersion = "";
+        foreach (var value in values)
+        {
+            var selected = value == _communityGameVersion;
+            var button = new Button
+            {
+                Content = string.IsNullOrEmpty(value) ? "全部" : value,
+                Tag = value,
+                FontSize = 10.5,
+                Padding = new Thickness(9, 2, 9, 2),
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(0),
+                Style = selected ? (Style)Application.Current.Resources["AccentButtonStyle"] : null
+            };
+            button.Click += CommunityVersionChip_Click;
+            CommunityVersionBar.Children.Add(button);
+        }
+    }
+
+    private async void CommunityVersionChip_Click(object sender, RoutedEventArgs e)
+    {
+        _communityGameVersion = (sender as Button)?.Tag as string ?? "";
+        RefreshCommunityFilters();
+        await SearchCommunityAsync();
     }
 
     private async void CommunitySearch_Click(object sender, RoutedEventArgs e) => await SearchCommunityAsync();
@@ -459,8 +503,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         {
             var source = (CommunitySourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "modrinth";
             var type = (CommunityTypeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "mod";
-            var game = CommunityVersionCombo.SelectedItem as string;
-            if (game == "全部版本") game = "";
+            var game = _communityGameVersion;
             var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
             var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
                 string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader);
@@ -530,8 +573,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         CommunityFileText.Text = "正在读取文件版本…";
         try
         {
-            var game = CommunityVersionCombo.SelectedItem as string;
-            if (game == "全部版本") game = "";
+            var game = _communityGameVersion;
             var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
             var files = await _community.GetFilesAsync(item,
                 string.IsNullOrWhiteSpace(game) ? null : game,
@@ -554,18 +596,21 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
     }
 
-    private void CommunityFileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void CommunityFileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var index = CommunityFileCombo.SelectedIndex;
         _communityFile = index >= 0 && index < _communityFiles.Count ? _communityFiles[index] : null;
         CommunityDownloadButton.IsEnabled = false;
+        CommunityDependencyText.Text = "";
         if (_communityFile is null) return;
 
-        var game = CommunityVersionCombo.SelectedItem as string;
-        if (game == "全部版本") game = "";
+        var game = _communityGameVersion;
         var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
-        if (!string.IsNullOrWhiteSpace(game) && _communityFile.GameVersions.Count > 0 &&
-            !_communityFile.GameVersions.Contains(game, StringComparer.OrdinalIgnoreCase))
+        var gameMatches = string.IsNullOrWhiteSpace(game) || _communityFile.GameVersions.Count == 0 ||
+                          _communityFile.GameVersions.Any(x =>
+                              x.Equals(game, StringComparison.OrdinalIgnoreCase) ||
+                              x.StartsWith(game + ".", StringComparison.OrdinalIgnoreCase));
+        if (!gameMatches)
         {
             CommunityFileText.Text = $"该文件不支持游戏版本 {game}，请换一个文件。";
             return;
@@ -583,6 +628,34 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
         CommunityFileText.Text = $"已选择：{_communityFile.Version} · {_communityFile.FileName}";
         CommunityDownloadButton.IsEnabled = true;
+        await LoadDependencyHintsAsync(_communityFile);
+    }
+
+    private async Task LoadDependencyHintsAsync(CommunityFile file)
+    {
+        _dependencyCts?.Cancel();
+        _dependencyCts = new CancellationTokenSource();
+        var ct = _dependencyCts.Token;
+        if (file.Dependencies.Count == 0)
+        {
+            CommunityDependencyText.Text = "无必需前置。";
+            return;
+        }
+        CommunityDependencyText.Text = "正在检查前置…";
+        try
+        {
+            var dependencies = await _community.ResolveDependencyNamesAsync(file, ct);
+            if (ct.IsCancellationRequested) return;
+            CommunityDependencyText.Text = dependencies.Count == 0
+                ? "无必需前置。"
+                : $"必需前置 {dependencies.Count} 项：{string.Join("、", dependencies.Select(x => x.Name))}";
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (!ct.IsCancellationRequested)
+                CommunityDependencyText.Text = $"有 {file.Dependencies.Count} 项必需前置，名称获取失败。";
+        }
     }
 
     private async void CommunityDownload_Click(object sender, RoutedEventArgs e)
