@@ -329,11 +329,7 @@
                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
                     <TextBlock Text="游戏版本" FontSize="10.5" VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                    <ScrollViewer HorizontalScrollBarVisibility="Visible" VerticalScrollBarVisibility="Disabled"
-                                  HorizontalScrollMode="Enabled" MaxWidth="560" VerticalAlignment="Center"
-                                  PointerWheelChanged="CommunityVersionBar_PointerWheelChanged">
-                        <StackPanel x:Name="CommunityVersionBar" Orientation="Horizontal" Spacing="4"/>
-                    </ScrollViewer>
+                    <StackPanel x:Name="CommunityVersionBar" Spacing="4" VerticalAlignment="Center"/>
                     <TextBlock Text="加载器" FontSize="10.5" VerticalAlignment="Center" Margin="6,0,0,0"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                     <ComboBox x:Name="CommunityLoaderCombo" MinWidth="110" FontSize="11.5" SelectedIndex="0"
@@ -469,12 +465,7 @@
                 </Grid>
             </Border>
 
-            <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto"
-                          VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled"
-                          MinHeight="34" VerticalAlignment="Center">
-                <StackPanel x:Name="DetailVersionBar" Orientation="Horizontal" Spacing="4"
-                            MinHeight="32" VerticalAlignment="Center"/>
-            </ScrollViewer>
+            <StackPanel x:Name="DetailVersionBar" Grid.Row="1" Spacing="4" VerticalAlignment="Center"/>
 
             <Border Grid.Row="2" Style="{StaticResource CardStyle}" Padding="8,4">
                 <Grid>

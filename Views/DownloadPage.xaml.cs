@@ -468,8 +468,14 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         var values = new List<string> { "" };
         values.AddRange(versions);
         if (!values.Contains(_communityGameVersion)) _communityGameVersion = "";
+        StackPanel? row = null;
         foreach (var value in values)
         {
+            if (row is null || row.Children.Count >= 6)
+            {
+                row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                CommunityVersionBar.Children.Add(row);
+            }
             var selected = value == _communityGameVersion;
             var button = new Button
             {
@@ -482,7 +488,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 Style = selected ? (Style)Application.Current.Resources["AccentButtonStyle"] : null
             };
             button.Click += CommunityVersionChip_Click;
-            CommunityVersionBar.Children.Add(button);
+            row.Children.Add(button);
         }
     }
 
@@ -712,8 +718,14 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             .OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase).ToList();
         var values = new List<string> { "" };
         values.AddRange(versions);
+        StackPanel? row = null;
         foreach (var value in values)
         {
+            if (row is null || row.Children.Count >= 7)
+            {
+                row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                DetailVersionBar.Children.Add(row);
+            }
             var selected = value == _detailVersion;
             var button = new Button
             {
@@ -726,7 +738,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 Style = selected ? (Style)Application.Current.Resources["AccentButtonStyle"] : null
             };
             button.Click += DetailVersionChip_Click;
-            DetailVersionBar.Children.Add(button);
+            row.Children.Add(button);
         }
     }
 
