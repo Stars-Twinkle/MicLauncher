@@ -94,10 +94,17 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         LoaderBadge.Background = new SolidColorBrush(ColorHelper.FromArgb(0x26, accent.R, accent.G, accent.B));
         LoaderBadgeText.Foreground = new SolidColorBrush(accent);
 
-        GameDirText.Text = _state.Settings.GameDirectory;
+        var selectedResources = SelectedResources(version.Id);
+        var isolated = selectedResources.Count > 0;
+        GameDirText.Text = isolated
+            ? Path.Combine(_state.Settings.GameDirectory, "versions", version.Id)
+            : _state.Settings.GameDirectory;
         SizeText.Text = FormatSize(version.SizeBytes);
         LastPlayedText.Text = LastPlayed(version);
-        ModsText.Text = CountMods() + " 个模组";
+        ModsText.Text = isolated
+            ? selectedResources.Count(x => x.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) + " 个模组"
+            : CountMods() + " 个模组";
+        ResourcesButton.Content = selectedResources.Count == 0 ? "版本资源" : $"资源 {selectedResources.Count}";
         DetailPath.Text = version.VersionJson;
         LaunchButton.IsEnabled = File.Exists(version.VersionJson) && !_launching;
     }
@@ -114,6 +121,91 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         ModsText.Text = "—";
         DetailPath.Text = "";
         LaunchButton.IsEnabled = false;
+    }
+
+    private List<string> SelectedResources(string versionId)
+        => _state.Settings.VersionResources.TryGetValue(versionId, out var list) ? list : new List<string>();
+
+    private async void Resources_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null) return;
+        var selected = new HashSet<string>(SelectedResources(_selected.Id), StringComparer.OrdinalIgnoreCase);
+        var panel = new StackPanel { Spacing = 6, MinWidth = 420 };
+        var boxes = new List<CheckBox>();
+        var root = _state.Settings.GameDirectory;
+        var categories = new[]
+        {
+            ("mods", "Mod", "*.jar"),
+            ("resourcepacks", "资源包", "*.zip"),
+            ("shaderpacks", "光影包", "*.zip"),
+            ("datapacks", "数据包", "*.zip")
+        };
+        foreach (var (folder, title, pattern) in categories)
+        {
+            var dir = Path.Combine(root, folder);
+            if (!Directory.Exists(dir)) continue;
+            var files = Directory.EnumerateFiles(dir, pattern).OrderBy(Path.GetFileName).ToList();
+            var dirs = Directory.EnumerateDirectories(dir).ToList();
+            if (files.Count == 0 && dirs.Count == 0) continue;
+            panel.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 11,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Margin = new Thickness(0, panel.Children.Count == 0 ? 0 : 8, 0, 0)
+            });
+            foreach (var file in files)
+            {
+                var relative = folder + "/" + Path.GetFileName(file);
+                var box = new CheckBox
+                {
+                    Content = Path.GetFileName(file),
+                    Tag = relative,
+                    IsChecked = selected.Contains(relative)
+                };
+                boxes.Add(box);
+                panel.Children.Add(box);
+            }
+            foreach (var directory in dirs)
+            {
+                var relative = folder + "/" + Path.GetFileName(directory);
+                var box = new CheckBox
+                {
+                    Content = Path.GetFileName(directory) + "/",
+                    Tag = relative,
+                    IsChecked = selected.Contains(relative)
+                };
+                boxes.Add(box);
+                panel.Children.Add(box);
+            }
+        }
+
+        if (boxes.Count == 0)
+            panel.Children.Add(new TextBlock
+            {
+                Text = "全局资源目录为空。请先把 Mod、资源包、光影或数据包放到游戏目录的对应文件夹。",
+                TextWrapping = TextWrapping.Wrap
+            });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = $"版本资源 · {_selected.DisplayName}",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 430, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var chosen = boxes.Where(x => x.IsChecked == true).Select(x => (string)x.Tag).Distinct().ToList();
+        if (chosen.Count == 0) _state.Settings.VersionResources.Remove(_selected.Id);
+        else _state.Settings.VersionResources[_selected.Id] = chosen;
+        _state.Config.Save();
+        ShowDetail(_selected);
+        _shell.Toast(chosen.Count == 0 ? "已取消版本资源" : "版本资源已保存",
+            chosen.Count == 0 ? "该版本将使用全局游戏目录。" : "启动时会把选中的资源复制到版本目录。",
+            ToastKind.Success);
     }
 
     private string LastPlayed(InstalledVersion version)
@@ -181,7 +273,13 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
     }
 
     private void OpenMods_Click(object sender, RoutedEventArgs e)
-        => OpenDirectory(Path.Combine(_state.Settings.GameDirectory, "mods"));
+    {
+        if (_selected is null) return;
+        var isolated = SelectedResources(_selected.Id).Count > 0;
+        OpenDirectory(isolated
+            ? Path.Combine(_state.Settings.GameDirectory, "versions", _selected.Id, "mods")
+            : Path.Combine(_state.Settings.GameDirectory, "mods"));
+    }
 
     private void OpenDirectory(string path)
     {

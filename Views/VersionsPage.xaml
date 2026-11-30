@@ -209,10 +209,13 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Button Content="打开目录" HorizontalAlignment="Stretch" Click="OpenFolder_Click" FontSize="11"/>
+                                <Button Content="打开目录" HorizontalAlignment="Stretch" Click="OpenFolder_Click" FontSize="10.5"/>
                                 <Button Grid.Column="1" Content="模组文件夹" HorizontalAlignment="Stretch"
-                                        Click="OpenMods_Click" FontSize="11"/>
+                                        Click="OpenMods_Click" FontSize="10.5"/>
+                                <Button x:Name="ResourcesButton" Grid.Column="2" Content="版本资源"
+                                        HorizontalAlignment="Stretch" Click="Resources_Click" FontSize="10.5"/>
                             </Grid>
                             <HyperlinkButton Content="删除此版本" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
                                              HorizontalAlignment="Left" Click="Delete_Click" FontSize="10.5"/>

@@ -21,5 +21,6 @@ public sealed class AppSettings
     public Dictionary<string, DateTime> LastPlayed { get; set; } = new();
     public List<Account> Accounts { get; set; } = new();
     public List<string> FavoriteVersions { get; set; } = new();
+    public Dictionary<string, List<string>> VersionResources { get; set; } = new();
     public string Language { get; set; } = "zh-CN";
 }

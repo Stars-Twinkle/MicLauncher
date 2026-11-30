@@ -40,7 +40,7 @@ public sealed class LaunchService
 
         status?.Report("正在解析游戏版本…");
         var resolved = await _versions.ResolveAsync(version.Id, ct).ConfigureAwait(false);
-        var gameDir = _versions.MinecraftDirectory;
+        var gameDir = await _versions.PrepareGameDirectoryAsync(version, ct).ConfigureAwait(false);
         Directory.CreateDirectory(gameDir);
         Directory.CreateDirectory(Path.Combine(gameDir, "logs"));
 
@@ -81,7 +81,7 @@ public sealed class LaunchService
         ExtractNatives(resolved, nativesDir, ct);
 
         var classpath = BuildClasspath(resolved);
-        var replacements = BuildPlaceholders(resolved, account, launchUuid, nativesDir, classpath);
+        var replacements = BuildPlaceholders(resolved, account, launchUuid, gameDir, nativesDir, classpath);
         var jvmArgs = BuildJvmArguments(resolved, replacements, nativesDir);
         var gameArgs = BuildGameArguments(resolved, replacements);
 
@@ -209,13 +209,13 @@ public sealed class LaunchService
     }
 
     private Dictionary<string, string> BuildPlaceholders(ResolvedVersion version, Account account, string launchUuid,
-        string nativesDir, string classpath)
+        string gameDir, string nativesDir, string classpath)
     {
         return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["auth_player_name"] = account.Name,
             ["version_name"] = version.Id,
-            ["game_directory"] = _versions.MinecraftDirectory,
+            ["game_directory"] = gameDir,
             ["assets_root"] = _versions.AssetsPath,
             ["assets_index_name"] = version.AssetsId,
             ["auth_uuid"] = launchUuid.Replace("-", ""),

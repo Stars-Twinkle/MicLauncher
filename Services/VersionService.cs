@@ -736,6 +736,117 @@ public sealed class VersionService
         return installed;
     }
 
+    /// <summary>
+    /// Returns the game directory for the version. When resources are selected
+    /// for this version, an isolated version directory is used and the selected
+    /// global files are copied into it. Saves are shared through a junction.
+    /// </summary>
+    public async Task<string> PrepareGameDirectoryAsync(InstalledVersion version, CancellationToken ct = default)
+    {
+        if (!_config.Settings.VersionResources.TryGetValue(version.Id, out var selected) || selected.Count == 0)
+            return MinecraftDirectory;
+
+        var versionDir = Path.Combine(VersionsDirectory, version.Id);
+        Directory.CreateDirectory(versionDir);
+        foreach (var folder in new[] { "mods", "resourcepacks", "shaderpacks", "datapacks", "logs" })
+            Directory.CreateDirectory(Path.Combine(versionDir, folder));
+
+        var globalSaves = Path.Combine(MinecraftDirectory, "saves");
+        var localSaves = Path.Combine(versionDir, "saves");
+        Directory.CreateDirectory(globalSaves);
+        if (!Directory.Exists(localSaves))
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("cmd.exe")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                psi.ArgumentList.Add("/c");
+                psi.ArgumentList.Add("mklink");
+                psi.ArgumentList.Add("/J");
+                psi.ArgumentList.Add(localSaves);
+                psi.ArgumentList.Add(globalSaves);
+                using var process = Process.Start(psi);
+                if (process is not null) await process.WaitForExitAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("创建版本存档目录链接失败", ex);
+            }
+        }
+
+        foreach (var name in new[] { "options.txt", "servers.dat" })
+        {
+            var source = Path.Combine(MinecraftDirectory, name);
+            var destination = Path.Combine(versionDir, name);
+            if (File.Exists(source) && !File.Exists(destination))
+                File.Copy(source, destination);
+        }
+
+        var manifestPath = Path.Combine(versionDir, ".mic-resources.json");
+        var previous = new List<string>();
+        try
+        {
+            if (File.Exists(manifestPath))
+                previous = JsonSerializer.Deserialize<List<string>>(await File.ReadAllTextAsync(manifestPath, ct)
+                    .ConfigureAwait(false)) ?? new List<string>();
+        }
+        catch { }
+
+        foreach (var relative in previous.Except(selected, StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var path = Path.GetFullPath(Path.Combine(versionDir, relative));
+                if (!path.StartsWith(versionDir, StringComparison.OrdinalIgnoreCase)) continue;
+                if (File.Exists(path)) File.Delete(path);
+                else if (Directory.Exists(path)) Directory.Delete(path, true);
+            }
+            catch { }
+        }
+
+        foreach (var relative in selected)
+        {
+            var clean = relative.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            if (clean.Split(Path.DirectorySeparatorChar).Any(x => x == "..")) continue;
+            var source = Path.Combine(MinecraftDirectory, clean);
+            var destination = Path.Combine(versionDir, clean);
+            try
+            {
+                if (File.Exists(source))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(source, destination, true);
+                }
+                else if (Directory.Exists(source))
+                {
+                    CopyDirectory(source, destination);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"复制版本资源失败：{relative}", ex);
+            }
+        }
+
+        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(selected), Encoding.UTF8, ct)
+            .ConfigureAwait(false);
+        return versionDir;
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+        foreach (var dir in Directory.GetDirectories(source))
+            CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
+    }
+
     public async Task<List<InstalledVersion>> ScanInstalledAsync(CancellationToken ct = default)
     {
         var result = new List<InstalledVersion>();

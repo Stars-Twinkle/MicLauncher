@@ -105,6 +105,7 @@ public sealed class ConfigService
         Settings.Accounts ??= new List<Account>();
         Settings.LastPlayed ??= new Dictionary<string, DateTime>();
         Settings.FavoriteVersions ??= new List<string>();
+        Settings.VersionResources ??= new Dictionary<string, List<string>>();
     }
 
     public void Save()
