@@ -25,13 +25,36 @@ public sealed class VersionSummary
     [JsonPropertyName("sha1")] public string Sha1 { get; set; } = "";
     [JsonPropertyName("complianceLevel")] public int ComplianceLevel { get; set; }
 
-    [JsonIgnore] public string TypeName => Type switch
+    [JsonIgnore]
+    public bool IsAprilFools
     {
-        "snapshot" => "快照",
-        "old_beta" => "Beta",
-        "old_alpha" => "Alpha",
-        _ => "正式版"
-    };
+        get
+        {
+            var id = Id.ToLowerInvariant();
+            if (id is "2.0" or "15w14a" or "1.rv-pre1" or "3d shareware v1.34" or
+                "20w14infinite" or "22w13oneblockatatime" or "23w13a_or_b" or
+                "24w14potato" or "25w14craftmine")
+                return true;
+            if (ReleaseTime.Month == 4 && ReleaseTime.Day == 1) return true;
+            return id.Contains("april", StringComparison.Ordinal) ||
+                   id.Contains("potato", StringComparison.Ordinal) ||
+                   id.Contains("oneblock", StringComparison.Ordinal) ||
+                   id.Contains("infinite", StringComparison.Ordinal) ||
+                   id.Contains("craftmine", StringComparison.Ordinal) ||
+                   id.Contains("shareware", StringComparison.Ordinal) ||
+                   id.Contains("rv-pre", StringComparison.Ordinal);
+        }
+    }
+
+    [JsonIgnore] public string TypeName => IsAprilFools
+        ? "愚人节"
+        : Type switch
+        {
+            "snapshot" => "快照",
+            "old_beta" => "Beta",
+            "old_alpha" => "Alpha",
+            _ => "正式版"
+        };
 }
 
 public sealed class VersionDetail

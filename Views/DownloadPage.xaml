@@ -55,6 +55,7 @@
                 <ComboBoxItem Content="正式版" Tag="release"/>
                 <ComboBoxItem Content="全部" Tag="all"/>
                 <ComboBoxItem Content="快照" Tag="snapshot"/>
+                <ComboBoxItem Content="愚人节" Tag="april"/>
                 <ComboBoxItem Content="旧版" Tag="old"/>
             </ComboBox>
             <TextBlock x:Name="VersionCount" Grid.Column="3" Text="正在获取清单…" FontSize="11"

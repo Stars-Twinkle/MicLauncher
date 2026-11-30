@@ -120,6 +120,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 {
                     "all" => true,
                     "snapshot" => v.Type == "snapshot",
+                    "april" => v.IsAprilFools,
                     "old" => v.Type is "old_beta" or "old_alpha",
                     _ => v.Type == "release"
                 };
@@ -131,12 +132,14 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 _rows.Add(new VersionRow
                 {
                     Summary = version,
-                    DotBrush = new SolidColorBrush(version.Type switch
-                    {
-                        "release" => ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B),
-                        "snapshot" => ColorHelper.FromArgb(255, 0xF2, 0xC9, 0x4C),
-                        _ => ColorHelper.FromArgb(255, 0x8A, 0x8A, 0x8A)
-                    }),
+                    DotBrush = new SolidColorBrush(version.IsAprilFools
+                        ? ColorHelper.FromArgb(255, 0xF2, 0x8A, 0xC4)
+                        : version.Type switch
+                        {
+                            "release" => ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B),
+                            "snapshot" => ColorHelper.FromArgb(255, 0xF2, 0xC9, 0x4C),
+                            _ => ColorHelper.FromArgb(255, 0x8A, 0x8A, 0x8A)
+                        }),
                     InstalledVisibility = installedIds.Contains(version.Id) ? Visibility.Visible : Visibility.Collapsed
                 });
             }
@@ -185,12 +188,14 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         DetailSize.Text = "正在计算…";
         DetailNote.Text = "正在读取版本元数据…";
         TypeBadgeText.Text = summary.TypeName;
-        var color = summary.Type switch
-        {
-            "snapshot" => ColorHelper.FromArgb(255, 0xF2, 0xC9, 0x4C),
-            "old_beta" or "old_alpha" => ColorHelper.FromArgb(255, 0x9A, 0x9A, 0x9A),
-            _ => ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B)
-        };
+        var color = summary.IsAprilFools
+            ? ColorHelper.FromArgb(255, 0xF2, 0x8A, 0xC4)
+            : summary.Type switch
+            {
+                "snapshot" => ColorHelper.FromArgb(255, 0xF2, 0xC9, 0x4C),
+                "old_beta" or "old_alpha" => ColorHelper.FromArgb(255, 0x9A, 0x9A, 0x9A),
+                _ => ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B)
+            };
         TypeBadge.Background = new SolidColorBrush(ColorHelper.FromArgb(0x26, color.R, color.G, color.B));
         TypeBadgeText.Foreground = new SolidColorBrush(color);
         InstallButton.IsEnabled = false;
