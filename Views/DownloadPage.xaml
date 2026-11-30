@@ -253,7 +253,7 @@
         <Grid x:Name="CommunityView" Grid.Row="2" Visibility="Collapsed" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="356"/>
+                <ColumnDefinition Width="0"/>
             </Grid.ColumnDefinitions>
 
             <Grid RowSpacing="10">
@@ -308,12 +308,32 @@
                 <TextBlock x:Name="CommunityStatus" Grid.Row="2" Text="选择来源和类型后搜索。"
                            FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                            VerticalAlignment="Top" Margin="0,12,0,0"/>
-                <ListView x:Name="CommunityList" Grid.Row="2" Visibility="Collapsed"
-                          SelectionMode="None" IsItemClickEnabled="True"
+                <GridView x:Name="CommunityList" Grid.Row="2" Visibility="Collapsed"
+                          SelectionMode="None" IsItemClickEnabled="True" HorizontalContentAlignment="Stretch"
                           ItemClick="CommunityList_ItemClick">
-                    <ListView.ItemTemplate>
+                    <GridView.ItemContainerTransitions>
+                        <TransitionCollection>
+                            <EntranceThemeTransition FromVerticalOffset="16"/>
+                        </TransitionCollection>
+                    </GridView.ItemContainerTransitions>
+                    <GridView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsWrapGrid Orientation="Horizontal" ItemWidth="390" ItemHeight="154"/>
+                        </ItemsPanelTemplate>
+                    </GridView.ItemsPanel>
+                    <GridView.ItemContainerStyle>
+                        <Style TargetType="GridViewItem">
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0,0,8,8"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        </Style>
+                    </GridView.ItemContainerStyle>
+                    <GridView.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Padding="4,6" Spacing="2">
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1" CornerRadius="8" Padding="12,10">
+                            <StackPanel Spacing="2">
                                 <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
                                            TextTrimming="CharacterEllipsis"/>
                                 <ItemsControl ItemsSource="{Binding Tags}" Margin="0,1,0,0">
@@ -342,12 +362,13 @@
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
+                            </Border>
                         </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
+                    </GridView.ItemTemplate>
+                </GridView>
             </Grid>
 
-            <Border Grid.Column="1" Style="{StaticResource CardStyle}" Padding="18">
+            <Border Grid.Column="1" Style="{StaticResource CardStyle}" Padding="18" Visibility="Collapsed">
                 <ScrollViewer>
                     <StackPanel Spacing="8">
                         <TextBlock Text="社区内容" FontSize="10"
@@ -378,6 +399,11 @@
         </Grid>
 
         <Grid x:Name="CommunityDetailView" Grid.Row="2" Visibility="Collapsed" RowSpacing="10">
+            <Grid.Transitions>
+                <TransitionCollection>
+                    <EntranceThemeTransition FromVerticalOffset="24"/>
+                </TransitionCollection>
+            </Grid.Transitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>

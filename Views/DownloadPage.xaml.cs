@@ -508,6 +508,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
             var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
                 string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader);
+            // A search can finish after the user opened a project; never throw
+            // the list back over the full-width project page.
+            if (CommunityDetailView.Visibility == Visibility.Visible) return;
             _communityItems.Clear();
             _communityFile = null;
             _communityFiles = new List<CommunityFile>();
@@ -519,7 +522,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             DetailDependencyText.Text = "";
             CommunityDetailView.Visibility = Visibility.Collapsed;
             CommunityView.Visibility = Visibility.Visible;
-            DetailFilesSource.Source = null;
             DetailVersionBar.Children.Clear();
             foreach (var item in items) _communityItems.Add(item);
             CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"共 {items.Count} 个结果";
