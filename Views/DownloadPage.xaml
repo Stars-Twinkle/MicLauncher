@@ -329,8 +329,9 @@
                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
                     <TextBlock Text="游戏版本" FontSize="10.5" VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
-                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
-                                  HorizontalScrollMode="Enabled" MaxWidth="560" VerticalAlignment="Center">
+                    <ScrollViewer HorizontalScrollBarVisibility="Visible" VerticalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Enabled" MaxWidth="560" VerticalAlignment="Center"
+                                  PointerWheelChanged="CommunityVersionBar_PointerWheelChanged">
                         <StackPanel x:Name="CommunityVersionBar" Orientation="Horizontal" Spacing="4"/>
                     </ScrollViewer>
                     <TextBlock Text="加载器" FontSize="10.5" VerticalAlignment="Center" Margin="6,0,0,0"
@@ -348,8 +349,9 @@
                            FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                            VerticalAlignment="Top" Margin="0,12,0,0"/>
                 <ScrollViewer x:Name="CommunityScroll" Grid.Row="2" Visibility="Collapsed"
-                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <Grid x:Name="CommunityCardsGrid" ColumnSpacing="12">
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
+                    <Grid x:Name="CommunityCardsGrid" ColumnSpacing="12" HorizontalAlignment="Stretch">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="*"/>

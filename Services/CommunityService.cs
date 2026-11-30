@@ -102,7 +102,7 @@ public sealed class CommunityService
         if (!string.IsNullOrWhiteSpace(gameVersion)) facet.Add(new() { "versions:" + gameVersion });
         if (!string.IsNullOrWhiteSpace(loader) && type is "mod" or "modpack")
             facet.Add(new() { "categories:" + loader });
-        var url = "https://api.modrinth.com/v2/search?limit=20&query=" + Uri.EscapeDataString(query ?? "") +
+        var url = "https://api.modrinth.com/v2/search?limit=50&query=" + Uri.EscapeDataString(query ?? "") +
                   "&facets=" + Uri.EscapeDataString(JsonSerializer.Serialize(facet));
         using var doc = JsonDocument.Parse(await Client.GetStringAsync(url, ct).ConfigureAwait(false));
         var result = new List<CommunityItem>();
@@ -157,7 +157,7 @@ public sealed class CommunityService
             "datapack" => 6945,
             _ => 6
         };
-        var url = $"https://api.curseforge.com/v1/mods/search?gameId=432&classId={classId}&index=0&pageSize=20" +
+        var url = $"https://api.curseforge.com/v1/mods/search?gameId=432&classId={classId}&index=0&pageSize=50" +
                   "&searchFilter=" + Uri.EscapeDataString(query ?? "");
         if (!string.IsNullOrWhiteSpace(gameVersion))
             url += "&gameVersion=" + Uri.EscapeDataString(gameVersion);

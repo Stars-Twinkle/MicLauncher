@@ -486,6 +486,14 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
     }
 
+    private void CommunityVersionBar_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not ScrollViewer scroll) return;
+        var delta = e.GetCurrentPoint(scroll).Properties.MouseWheelDelta;
+        scroll.ChangeView(Math.Max(0, scroll.HorizontalOffset - delta), null, null, true);
+        e.Handled = true;
+    }
+
     private async void CommunityVersionChip_Click(object sender, RoutedEventArgs e)
     {
         _communityGameVersion = (sender as Button)?.Tag as string ?? "";
