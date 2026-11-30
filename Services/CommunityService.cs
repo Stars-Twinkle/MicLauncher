@@ -83,6 +83,8 @@ public sealed class CommunityService
                   "&searchFilter=" + Uri.EscapeDataString(query ?? "");
         if (!string.IsNullOrWhiteSpace(gameVersion))
             url += "&gameVersion=" + Uri.EscapeDataString(gameVersion);
+        var loaderType = LoaderType(loader);
+        if (loaderType > 0) url += "&modLoaderType=" + loaderType;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Add("x-api-key", apiKey);
         using var response = await Client.SendAsync(request, ct).ConfigureAwait(false);
@@ -124,6 +126,12 @@ public sealed class CommunityService
         if (item.Source == "curseforge") return await GetCurseForgeFileAsync(item, gameVersion, loader, ct)
             .ConfigureAwait(false);
         var url = $"https://api.modrinth.com/v2/project/{Uri.EscapeDataString(item.Id)}/version";
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(gameVersion))
+            query.Add("game_versions=" + Uri.EscapeDataString($"[\"{gameVersion}\"]"));
+        if (!string.IsNullOrWhiteSpace(loader))
+            query.Add("loaders=" + Uri.EscapeDataString($"[\"{loader}\"]"));
+        if (query.Count > 0) url += "?" + string.Join("&", query);
         using var doc = JsonDocument.Parse(await Client.GetStringAsync(url, ct).ConfigureAwait(false));
         foreach (var version in doc.RootElement.EnumerateArray())
         {
@@ -148,6 +156,8 @@ public sealed class CommunityService
             throw new InvalidOperationException("未设置 CurseForge API Key。");
         var url = $"https://api.curseforge.com/v1/mods/{item.Id}/files?pageSize=20";
         if (!string.IsNullOrWhiteSpace(gameVersion)) url += "&gameVersion=" + Uri.EscapeDataString(gameVersion);
+        var loaderType = LoaderType(loader);
+        if (loaderType > 0) url += "&modLoaderType=" + loaderType;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Add("x-api-key", apiKey);
         using var response = await Client.SendAsync(request, ct).ConfigureAwait(false);
@@ -171,6 +181,15 @@ public sealed class CommunityService
         }
         throw new InvalidOperationException("没有找到 CurseForge 下载地址。");
     }
+
+    private static int LoaderType(string? loader) => loader?.ToLowerInvariant() switch
+    {
+        "forge" => 1,
+        "fabric" => 4,
+        "quilt" => 5,
+        "neoforge" => 6,
+        _ => 0
+    };
 
     private static string Get(JsonElement element, string property)
         => element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String

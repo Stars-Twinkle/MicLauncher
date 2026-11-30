@@ -256,6 +256,7 @@
             <Grid RowSpacing="10">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <Grid ColumnSpacing="8">
@@ -283,10 +284,26 @@
                     <Button x:Name="CommunitySearchButton" Grid.Column="3" Content="搜索"
                             Click="CommunitySearch_Click" VerticalAlignment="Center"/>
                 </Grid>
-                <TextBlock x:Name="CommunityStatus" Grid.Row="1" Text="选择来源和类型后搜索。"
+                <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="游戏版本" FontSize="10.5" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <ComboBox x:Name="CommunityVersionCombo" MinWidth="120" FontSize="11.5"
+                              SelectionChanged="CommunityFilter_SelectionChanged"/>
+                    <TextBlock Text="加载器" FontSize="10.5" VerticalAlignment="Center" Margin="6,0,0,0"
+                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <ComboBox x:Name="CommunityLoaderCombo" MinWidth="110" FontSize="11.5" SelectedIndex="0"
+                              SelectionChanged="CommunityFilter_SelectionChanged">
+                        <ComboBoxItem Content="全部" Tag=""/>
+                        <ComboBoxItem Content="Fabric" Tag="fabric"/>
+                        <ComboBoxItem Content="Quilt" Tag="quilt"/>
+                        <ComboBoxItem Content="Forge" Tag="forge"/>
+                        <ComboBoxItem Content="NeoForge" Tag="neoforge"/>
+                    </ComboBox>
+                </StackPanel>
+                <TextBlock x:Name="CommunityStatus" Grid.Row="2" Text="选择来源和类型后搜索。"
                            FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                            VerticalAlignment="Top" Margin="0,12,0,0"/>
-                <ListView x:Name="CommunityList" Grid.Row="1" Visibility="Collapsed"
+                <ListView x:Name="CommunityList" Grid.Row="2" Visibility="Collapsed"
                           SelectionChanged="CommunityList_SelectionChanged">
                     <ListView.ItemTemplate>
                         <DataTemplate>

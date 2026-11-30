@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -748,12 +749,205 @@ public sealed class VersionService
         if (archive.GetEntry("modrinth.index.json") is not null)
             return await ImportMrpackAsync(packPath, progress, ct).ConfigureAwait(false);
         if (archive.GetEntry("manifest.json") is not null)
-            throw new InvalidOperationException(
-                "这是 CurseForge 整合包。CurseForge 的文件清单需要 API Key 才能下载；当前请使用 Modrinth .mrpack，或包含 modrinth.index.json 的 zip。");
+            return await ImportCurseForgeAsync(packPath, progress, ct).ConfigureAwait(false);
         if (archive.GetEntry("mmc-pack.json") is not null)
             throw new InvalidOperationException(
                 "这是 MultiMC/Prism 整合包。当前先支持 Modrinth 格式；MultiMC 导入下一步接。");
         throw new InvalidOperationException("无法识别的整合包：没有 modrinth.index.json、manifest.json 或 mmc-pack.json。");
+    }
+
+    private async Task<InstalledVersion> ImportCurseForgeAsync(string packPath,
+        IProgress<InstallProgress>? progress, CancellationToken ct)
+    {
+        var apiKey = _config.Settings.CurseForgeApiKey;
+        if (string.IsNullOrWhiteSpace(apiKey))
+            throw new InvalidOperationException("导入 CurseForge 整合包需要先在设置中填写 CurseForge API Key。");
+
+        var reporter = new ProgressReporter(progress);
+        reporter.Report("读取整合包", "正在解析 CurseForge manifest.json…", 0.01, 0, 0);
+        using var zip = ZipFile.OpenRead(packPath);
+        var manifestEntry = zip.GetEntry("manifest.json")
+                            ?? throw new InvalidOperationException("压缩包缺少 manifest.json。");
+        JsonDocument manifestDoc;
+        using (var stream = manifestEntry.Open())
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
+            manifestDoc = JsonDocument.Parse(await reader.ReadToEndAsync(ct).ConfigureAwait(false));
+        using var _ = manifestDoc;
+        var root = manifestDoc.RootElement;
+        if (!root.TryGetProperty("minecraft", out var minecraft) ||
+            minecraft.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("manifest.json 缺少 minecraft 节点。");
+        var mcVersion = GetString(minecraft, "version") ?? "";
+        if (string.IsNullOrWhiteSpace(mcVersion))
+            throw new InvalidOperationException("manifest.json 没有声明 Minecraft 版本。");
+
+        var loaderLabel = "原版";
+        var loaderVersion = "";
+        if (minecraft.ValueKind == JsonValueKind.Object &&
+            minecraft.TryGetProperty("modLoaders", out var loaders) &&
+            loaders.ValueKind == JsonValueKind.Array)
+        {
+            var primary = loaders.EnumerateArray().FirstOrDefault(x =>
+                x.TryGetProperty("primary", out var p) && p.ValueKind == JsonValueKind.True);
+            if (primary.ValueKind == JsonValueKind.Undefined && loaders.GetArrayLength() > 0)
+                primary = loaders.EnumerateArray().First();
+            var id = primary.ValueKind == JsonValueKind.Object ? GetString(primary, "id") ?? "" : "";
+            var dash = id.IndexOf('-');
+            if (dash > 0)
+            {
+                loaderLabel = id[..dash] switch
+                {
+                    "forge" => "Forge",
+                    "neoforge" => "NeoForge",
+                    "fabric" => "Fabric",
+                    "quilt" => "Quilt",
+                    _ => "原版"
+                };
+                loaderVersion = id[(dash + 1)..];
+            }
+        }
+
+        var summary = await FindSummaryAsync(mcVersion, ct).ConfigureAwait(false);
+        InstalledVersion baseVersion;
+        if (loaderLabel == "Fabric" && !string.IsNullOrWhiteSpace(loaderVersion))
+            baseVersion = await InstallFabricAsync(mcVersion, loaderVersion, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 Fabric", p.Detail, 0.02 + p.Fraction * 0.36, p.BytesDone, p.BytesTotal)), ct)
+                .ConfigureAwait(false);
+        else if (loaderLabel == "Quilt" && !string.IsNullOrWhiteSpace(loaderVersion))
+            baseVersion = await InstallQuiltAsync(mcVersion, loaderVersion, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 Quilt", p.Detail, 0.02 + p.Fraction * 0.36, p.BytesDone, p.BytesTotal)), ct)
+                .ConfigureAwait(false);
+        else if (loaderLabel == "Forge" && !string.IsNullOrWhiteSpace(loaderVersion))
+            baseVersion = await InstallForgeAsync(summary, loaderVersion, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 Forge", p.Detail, 0.02 + p.Fraction * 0.36, p.BytesDone, p.BytesTotal)), ct)
+                .ConfigureAwait(false);
+        else if (loaderLabel == "NeoForge" && !string.IsNullOrWhiteSpace(loaderVersion))
+            baseVersion = await InstallNeoForgeAsync(summary, loaderVersion, new Progress<InstallProgress>(p =>
+                reporter.Report("安装 NeoForge", p.Detail, 0.02 + p.Fraction * 0.36, p.BytesDone, p.BytesTotal)), ct)
+                .ConfigureAwait(false);
+        else
+        {
+            await InstallVanillaAsync(summary, new Progress<InstallProgress>(p =>
+                reporter.Report("安装原版", p.Detail, 0.02 + p.Fraction * 0.36, p.BytesDone, p.BytesTotal)), ct)
+                .ConfigureAwait(false);
+            baseVersion = (await ScanInstalledAsync(ct).ConfigureAwait(false))
+                .First(x => x.Id.Equals(mcVersion, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var packName = GetString(root, "name") ?? Path.GetFileNameWithoutExtension(packPath);
+        var installed = baseVersion;
+        if (!string.IsNullOrWhiteSpace(packName) &&
+            !packName.Equals(baseVersion.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                installed = await CreateAliasAsync(baseVersion, packName, loaderLabel, loaderVersion, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"CurseForge 整合包名称“{packName}”不可用", ex);
+            }
+        }
+
+        var packDir = VersionDirectory(installed.Id);
+        Directory.CreateDirectory(packDir);
+        if (!installed.Id.Equals(baseVersion.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            try { File.Delete(Path.Combine(packDir, ".mic-complete")); } catch { }
+            File.WriteAllText(Path.Combine(packDir, ".mic-installing"), DateTime.UtcNow.ToString("O"));
+        }
+        File.WriteAllText(Path.Combine(packDir, ".mic-pack"),
+            JsonSerializer.Serialize(new { name = packName, source = packPath, loaderLabel, loaderVersion }));
+
+        var files = root.TryGetProperty("files", out var fileArray) && fileArray.ValueKind == JsonValueKind.Array
+            ? fileArray.EnumerateArray().ToList()
+            : new List<JsonElement>();
+        var classCache = new Dictionary<int, int>();
+        for (var i = 0; i < files.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var entry = files[i];
+            if (!entry.TryGetProperty("projectID", out var pidEl) || !pidEl.TryGetInt32(out var projectId)) continue;
+            if (!entry.TryGetProperty("fileID", out var fidEl) || !fidEl.TryGetInt32(out var fileId)) continue;
+            reporter.Report("下载整合包文件", $"CurseForge 文件 {i + 1}/{files.Count}",
+                0.4 + 0.5 * i / Math.Max(1, files.Count), 0, 0);
+
+            int classId;
+            if (!classCache.TryGetValue(projectId, out classId))
+            {
+                using var projectDoc = await CurseForgeGetAsync(
+                    $"https://api.curseforge.com/v1/mods/{projectId}", apiKey, ct).ConfigureAwait(false);
+                classId = projectDoc.RootElement.TryGetProperty("data", out var projectData) &&
+                          projectData.TryGetProperty("classId", out var classEl)
+                    ? classEl.GetInt32()
+                    : 6;
+                classCache[projectId] = classId;
+            }
+
+            using var fileDoc = await CurseForgeGetAsync(
+                $"https://api.curseforge.com/v1/mods/{projectId}/files/{fileId}", apiKey, ct).ConfigureAwait(false);
+            if (!fileDoc.RootElement.TryGetProperty("data", out var fileData)) continue;
+            var downloadUrl = GetString(fileData, "downloadUrl") ?? "";
+            var fileName = Path.GetFileName(GetString(fileData, "fileName") ?? "");
+            if (string.IsNullOrWhiteSpace(fileName)) fileName = $"{projectId}-{fileId}.jar";
+            if (string.IsNullOrWhiteSpace(downloadUrl))
+            {
+                if (fileName.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ||
+                    fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    downloadUrl = $"https://mediafilez.forgecdn.net/files/{fileId / 1000}/{fileId % 1000}/{Uri.EscapeDataString(fileName)}";
+                else continue;
+            }
+
+            var folder = classId switch
+            {
+                12 => "resourcepacks",
+                6552 => "shaderpacks",
+                6945 => "datapacks",
+                _ => "mods"
+            };
+            var destination = Path.Combine(packDir, folder, fileName);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (File.Exists(destination) && new FileInfo(destination).Length > 0) continue;
+            try
+            {
+                await HttpService.DownloadFileAsync(downloadUrl, destination, null, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"下载 CurseForge 文件失败：{projectId}/{fileId}", ex);
+            }
+        }
+
+        var overrides = GetString(root, "overrides") ?? "overrides";
+        reporter.Report("释放覆盖文件", "正在应用 overrides…", 0.93, 0, 0);
+        foreach (var entry in zip.Entries)
+        {
+            if (!entry.FullName.StartsWith(overrides.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrEmpty(entry.Name)) continue;
+            var relative = entry.FullName[(overrides.TrimEnd('/').Length + 1)..]
+                .Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(x => x == ".."))
+                continue;
+            var destination = Path.Combine(packDir, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            entry.ExtractToFile(destination, true);
+        }
+
+        MarkComplete(packDir);
+        reporter.Report("导入完成", $"{packName} 已创建独立版本", 1, 0, 0);
+        return installed;
+    }
+
+    private static async Task<JsonDocument> CurseForgeGetAsync(string url, string apiKey, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Add("x-api-key", apiKey);
+        using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"CurseForge 请求失败：{(int)response.StatusCode}");
+        return JsonDocument.Parse(body);
     }
 
     public async Task<InstalledVersion> ImportMrpackAsync(string packPath,

@@ -47,11 +47,13 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         FilterCombo.SelectedIndex = 0;
         LoaderKindCombo.SelectedIndex = 0;
         CommunityList.ItemsSource = _communityItems;
+        RefreshCommunityFilters();
     }
 
     public async Task OnShownAsync()
     {
         SourceLabel.Text = _state.Settings.DownloadSource == "BMCLAPI" ? "BMCLAPI 镜像源" : "MOJANG 官方源";
+        RefreshCommunityFilters();
         if (!_loaded) await LoadManifestAsync(false);
         else
         {
@@ -429,6 +431,19 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         await SearchCommunityAsync();
     }
 
+    private void RefreshCommunityFilters()
+    {
+        var versions = new List<string> { "全部版本" };
+        versions.AddRange(_state.InstalledVersions
+            .Select(x => string.IsNullOrWhiteSpace(x.InheritsFrom) ? x.Id : x.InheritsFrom)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase));
+        var current = CommunityVersionCombo.SelectedItem as string;
+        CommunityVersionCombo.ItemsSource = versions;
+        CommunityVersionCombo.SelectedItem = versions.Contains(current ?? "") ? current : versions[0];
+    }
+
     private async void CommunitySearch_Click(object sender, RoutedEventArgs e) => await SearchCommunityAsync();
 
     private async Task SearchCommunityAsync()
@@ -441,7 +456,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         {
             var source = (CommunitySourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "modrinth";
             var type = (CommunityTypeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "mod";
-            var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(), null, null);
+            var game = CommunityVersionCombo.SelectedItem as string;
+            if (game == "全部版本") game = "";
+            var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+            var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
+                string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader);
             _communityItems.Clear();
             foreach (var item in items) _communityItems.Add(item);
             CommunityStatus.Text = items.Count == 0 ? "没有找到结果。" : $"共 {items.Count} 个结果";
@@ -499,7 +518,12 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         CommunityDownloadButton.IsEnabled = false;
         try
         {
-            var file = await _community.GetFileAsync(item, null, null, task.Token);
+            var game = CommunityVersionCombo.SelectedItem as string;
+            if (game == "全部版本") game = "";
+            var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+            var file = await _community.GetFileAsync(item,
+                string.IsNullOrWhiteSpace(game) ? null : game,
+                string.IsNullOrWhiteSpace(loader) ? null : loader, task.Token);
             var fileName = Path.GetFileName(string.IsNullOrWhiteSpace(file.FileName)
                 ? new Uri(file.Url).LocalPath
                 : file.FileName);
