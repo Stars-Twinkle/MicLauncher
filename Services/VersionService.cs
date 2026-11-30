@@ -741,6 +741,21 @@ public sealed class VersionService
     /// The loader is installed first, then the pack's files and overrides are
     /// written into that version's isolated directory.
     /// </summary>
+    public async Task<InstalledVersion> ImportModpackAsync(string packPath,
+        IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
+    {
+        using var archive = ZipFile.OpenRead(packPath);
+        if (archive.GetEntry("modrinth.index.json") is not null)
+            return await ImportMrpackAsync(packPath, progress, ct).ConfigureAwait(false);
+        if (archive.GetEntry("manifest.json") is not null)
+            throw new InvalidOperationException(
+                "这是 CurseForge 整合包。CurseForge 的文件清单需要 API Key 才能下载；当前请使用 Modrinth .mrpack，或包含 modrinth.index.json 的 zip。");
+        if (archive.GetEntry("mmc-pack.json") is not null)
+            throw new InvalidOperationException(
+                "这是 MultiMC/Prism 整合包。当前先支持 Modrinth 格式；MultiMC 导入下一步接。");
+        throw new InvalidOperationException("无法识别的整合包：没有 modrinth.index.json、manifest.json 或 mmc-pack.json。");
+    }
+
     public async Task<InstalledVersion> ImportMrpackAsync(string packPath,
         IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
     {

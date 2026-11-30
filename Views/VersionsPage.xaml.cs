@@ -347,6 +347,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
             SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.Downloads
         };
         picker.FileTypeFilter.Add(".mrpack");
+        picker.FileTypeFilter.Add(".zip");
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(_shell));
         var file = await picker.PickSingleFileAsync();
         if (file is null) return;
@@ -360,7 +361,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         });
         try
         {
-            var installed = await _state.Versions.ImportMrpackAsync(file.Path, progress, task.Token);
+            var installed = await _state.Versions.ImportModpackAsync(file.Path, progress, task.Token);
             _state.Settings.SelectedVersionId = installed.Id;
             await _state.RefreshVersionsAsync();
             _selectedId = installed.Id;
