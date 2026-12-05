@@ -17,6 +17,9 @@ public sealed class AppState : INotifyPropertyChanged
     public LaunchService Launcher { get; private set; } = null!;
     public SkinService Skins { get; } = new();
 
+    /// <summary>下载 / 安装 / 启动任务列表，绑定在「下载游戏」页。</summary>
+    public TaskCenter Tasks { get; } = new();
+
     public AppSettings Settings => Config.Settings;
     public ObservableCollection<Account> Accounts { get; } = new();
     public ObservableCollection<InstalledVersion> InstalledVersions { get; } = new();
@@ -121,11 +124,29 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
-    public async Task RefreshVersionsAsync()
+    private Task? _versionScan;
+
+    /// <summary>
+    /// 重新扫描已安装版本。
+    ///
+    /// 两个刻意的设计：
+    /// 1. 并发去重——每个页面出现时都会调用它，快速连点导航会叠加多次全量扫描，
+    ///    这里复用进行中的那次。
+    /// 2. 扫描（含逐版本目录递归统计大小）整体放到线程池，避免阻塞 UI 线程，
+    ///    否则连点页面会表现为整个界面卡住。
+    /// </summary>
+    public Task RefreshVersionsAsync()
+    {
+        if (_versionScan is { IsCompleted: false }) return _versionScan;
+        _versionScan = RefreshVersionsCoreAsync();
+        return _versionScan;
+    }
+
+    private async Task RefreshVersionsCoreAsync()
     {
         try
         {
-            var versions = await Versions.ScanInstalledAsync().ConfigureAwait(true);
+            var versions = await Task.Run(() => Versions.ScanInstalledAsync()).ConfigureAwait(true);
             InstalledVersions.Clear();
             foreach (var version in versions) InstalledVersions.Add(version);
             var wanted = InstalledVersions.FirstOrDefault(x => x.Id == Settings.SelectedVersionId);

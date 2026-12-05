@@ -58,7 +58,33 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         FilterCombo.SelectedIndex = 0;
         LoaderKindCombo.SelectedIndex = 0;
         RefreshCommunityFilters();
+
+        // 任务列表：下载/安装进度显示在本页底部，切换页面不会丢。
+        TaskList.ItemsSource = _state.Tasks.Items;
+        _state.Tasks.Changed += (_, _) => RefreshTaskList();
+        RefreshTaskList();
     }
+
+    private void RefreshTaskList()
+    {
+        var tasks = _state.Tasks.Items;
+        TaskListCard.Visibility = tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var running = tasks.Count(x => x.IsRunning);
+        TaskListTitle.Text = running > 0 ? $"任务 · {running} 进行中 / 共 {tasks.Count}" : $"任务 · 共 {tasks.Count}";
+        ClearTasksButton.Visibility = tasks.Any(x => x.IsFinished) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void TaskCancel_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is TaskItem item) _state.Tasks.Cancel(item);
+    }
+
+    private void TaskClose_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is TaskItem item) _state.Tasks.RemoveItem(item);
+    }
+
+    private void ClearTasks_Click(object sender, RoutedEventArgs e) => _state.Tasks.ClearFinished();
 
     public async Task OnShownAsync()
     {

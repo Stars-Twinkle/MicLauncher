@@ -23,8 +23,6 @@ public sealed partial class MainWindow : Window, IDialogService
     private bool _navigating;
     private Account? _watchedAccount;
     private string _currentKey = "";
-    private CancellationTokenSource? _taskCancellation;
-    private TaskProgressHandle? _activeTask;
 
     public MainWindow()
     {
@@ -264,113 +262,12 @@ public sealed partial class MainWindow : Window, IDialogService
         catch { }
     }
 
-    // ---------------- Non-modal task card ----------------
+    // ---------------- 任务列表 ----------------
+    // 下载 / 安装 / 启动任务统一进入 AppState.Tasks 的任务列表（显示在「下载游戏」页），
+    // 不再是右下角那张全局唯一的任务卡：旧实现开新任务会取消旧任务，且旧任务的
+    // Hide() 会把新卡片拆掉。现在任务彼此独立，可并发。
     public TaskProgressHandle ShowTaskProgress(string title, bool cancelable, string initialStatus)
-    {
-        if (_activeTask is not null)
-        {
-            _taskCancellation?.Cancel();
-            HideTaskCard();
-        }
-
-        _taskCancellation = new CancellationTokenSource();
-        TaskTitle.Text = title;
-        TaskStatus.Text = initialStatus;
-        TaskDetail.Text = "";
-        TaskProgress.Value = 0;
-        TaskProgress.IsIndeterminate = false;
-        TaskCancelButton.IsEnabled = true;
-        TaskCancelButton.Visibility = cancelable ? Visibility.Visible : Visibility.Collapsed;
-        TaskCard.Visibility = Visibility.Visible;
-        TaskCard.Opacity = 0;
-        TaskCardTransform.Y = 14;
-        var entrance = (Storyboard)RootGrid.Resources["TaskCardInStoryboard"];
-        entrance.Stop();
-        if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
-            entrance.Begin();
-        else
-        {
-            TaskCard.Opacity = 1;
-            TaskCardTransform.Y = 0;
-        }
-
-        // 每个句柄只在自己仍是当前任务时才允许操作卡片。
-        // 否则被取代的旧任务在取消路径里调用 Hide()/Report() 会把新任务的卡片拆掉，
-        // 并且会 dispose 新任务自己的 CancellationTokenSource。
-        TaskProgressHandle? handle = null;
-        handle = new TaskProgressHandle(
-            _taskCancellation.Token,
-            (status, fraction, detail) =>
-            {
-                if (ReferenceEquals(handle, _activeTask)) UpdateTaskProgress(status, fraction, detail);
-            },
-            (status, detail) =>
-            {
-                if (ReferenceEquals(handle, _activeTask)) CompleteTask(status, detail);
-            },
-            () =>
-            {
-                if (ReferenceEquals(handle, _activeTask)) HideTaskCard();
-            });
-        _activeTask = handle;
-        return handle;
-    }
-
-    private void UpdateTaskProgress(string status, double fraction, string detail)
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(() => UpdateTaskProgress(status, fraction, detail));
-            return;
-        }
-        if (_activeTask is null) return;
-        TaskStatus.Text = status;
-        TaskDetail.Text = detail;
-        if (fraction >= 0)
-        {
-            TaskProgress.IsIndeterminate = false;
-            TaskProgress.Value = Math.Clamp(fraction, 0, 100);
-        }
-    }
-
-    private async void CompleteTask(string status, string detail)
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(() => CompleteTask(status, detail));
-            return;
-        }
-        if (_activeTask is null) return;
-        TaskProgress.IsIndeterminate = false;
-        TaskProgress.Value = 100;
-        TaskStatus.Text = status;
-        TaskDetail.Text = detail;
-        TaskCancelButton.Visibility = Visibility.Collapsed;
-        var current = _activeTask;
-        await Task.Delay(1800);
-        if (ReferenceEquals(current, _activeTask)) HideTaskCard();
-    }
-
-    private void HideTaskCard()
-    {
-        TaskCard.Visibility = Visibility.Collapsed;
-        _activeTask = null;
-        _taskCancellation?.Dispose();
-        _taskCancellation = null;
-    }
-
-    private void TaskCancel_Click(object sender, RoutedEventArgs e)
-    {
-        _taskCancellation?.Cancel();
-        TaskStatus.Text = "正在取消…";
-        TaskCancelButton.IsEnabled = false;
-    }
-
-    private void TaskClose_Click(object sender, RoutedEventArgs e)
-    {
-        _taskCancellation?.Cancel();
-        HideTaskCard();
-    }
+        => _state.Tasks.Start(title, cancelable, initialStatus);
 
     // ---------------- Search ----------------
     private static readonly string[] PageNames = { "主页", "版本管理", "下载游戏", "账户", "设置" };

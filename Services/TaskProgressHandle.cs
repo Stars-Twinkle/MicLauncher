@@ -1,8 +1,8 @@
 namespace MicLauncher.Services;
 
 /// <summary>
-/// Handle to the non-modal task card in MainWindow. UI updates are marshalled by
-/// the Progress objects used by the callers, so this type stays UI-framework free.
+/// 一次任务的句柄。由 <see cref="TaskCenter"/> 创建，内部把 Report / Complete / Hide
+/// 映射到「下载游戏」页任务列表中的一行，调用方因此不必关心 UI 线程与控件。
 /// </summary>
 public sealed class TaskProgressHandle
 {

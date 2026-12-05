@@ -3,24 +3,6 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="MicLauncher">
     <Grid x:Name="RootGrid">
-        <Grid.Resources>
-            <Storyboard x:Key="TaskCardInStoryboard">
-                <DoubleAnimation Storyboard.TargetName="TaskCard"
-                                 Storyboard.TargetProperty="Opacity"
-                                 From="0" To="1" Duration="0:0:0.18">
-                    <DoubleAnimation.EasingFunction>
-                        <CubicEase EasingMode="EaseOut"/>
-                    </DoubleAnimation.EasingFunction>
-                </DoubleAnimation>
-                <DoubleAnimation Storyboard.TargetName="TaskCardTransform"
-                                 Storyboard.TargetProperty="Y"
-                                 From="14" To="0" Duration="0:0:0.22">
-                    <DoubleAnimation.EasingFunction>
-                        <CubicEase EasingMode="EaseOut"/>
-                    </DoubleAnimation.EasingFunction>
-                </DoubleAnimation>
-            </Storyboard>
-        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="48"/>
             <RowDefinition Height="*"/>
@@ -125,54 +107,6 @@
                 </Frame.ContentTransitions>
             </Frame>
         </NavigationView>
-
-        <!-- Non-modal download/launch task card. The rest of the launcher stays usable. -->
-        <Border x:Name="TaskCard" Grid.RowSpan="2" Width="390" HorizontalAlignment="Right"
-                VerticalAlignment="Bottom" Margin="0,0,22,84" Padding="16,13"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                CornerRadius="10" Visibility="Collapsed" Canvas.ZIndex="30">
-            <Border.RenderTransform>
-                <TranslateTransform x:Name="TaskCardTransform"/>
-            </Border.RenderTransform>
-            <Grid RowSpacing="8">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-                <Grid ColumnSpacing="9">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE896;" FontSize="14"
-                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TaskTitle" Grid.Column="1" Text="下载任务" FontSize="13"
-                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                    <Button x:Name="TaskCloseButton" Grid.Column="2" Width="28" Height="28" Padding="0"
-                            Background="Transparent" BorderThickness="0" Click="TaskClose_Click"
-                            ToolTipService.ToolTip="关闭任务">
-                        <FontIcon Glyph="&#xE711;" FontSize="10"/>
-                    </Button>
-                </Grid>
-                <TextBlock x:Name="TaskStatus" Grid.Row="1" Text="准备中…" FontSize="11"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
-                <ProgressBar x:Name="TaskProgress" Grid.Row="2" Minimum="0" Maximum="100" Height="4" Value="0"/>
-                <Grid Grid.Row="3" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="TaskDetail" FontSize="10" TextTrimming="CharacterEllipsis"
-                               Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center"/>
-                    <HyperlinkButton x:Name="TaskCancelButton" Grid.Column="1" Content="取消" FontSize="10.5"
-                                     Padding="4,0" Click="TaskCancel_Click"/>
-                </Grid>
-            </Grid>
-        </Border>
 
         <StackPanel x:Name="ToastPanel" Grid.RowSpan="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                     Margin="0,0,22,20" Spacing="8" Canvas.ZIndex="20">
