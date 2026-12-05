@@ -46,6 +46,8 @@ public sealed partial class MainWindow : Window, IDialogService
         _state.AccountsChanged += (_, _) => UpdatePaneAccount();
         // 有新任务（下载 / 安装 / 启动）开始时自动切到「任务列表」，让进度立即可见。
         _state.Tasks.TaskStarted += OnTaskStarted;
+        // 固定任务列表的 UI 线程 Dispatcher，避免首个任务从后台线程建立时跨线程改集合。
+        _state.Tasks.EnsureDispatcher(DispatcherQueue);
     }
 
     private async void OnTaskStarted(object? sender, EventArgs e)
@@ -200,6 +202,8 @@ public sealed partial class MainWindow : Window, IDialogService
         if (!_ready) return;
         if (_currentKey == key && ContentFrame.Content is not null)
         {
+            // 已经在目标页：用户排队的其它跳转不应该再被这条"原地"请求覆盖掉。
+            _pendingNavigation = null;
             SyncNavSelection(key);
             return;
         }
@@ -290,7 +294,7 @@ public sealed partial class MainWindow : Window, IDialogService
 
     private async void AccountCard_Click(object sender, RoutedEventArgs e)
     {
-        await NavigateAsync("accounts");
+        await NavigateToAsync("accounts");
     }
 
     private void OpenLogs_Click(object sender, RoutedEventArgs e)
@@ -365,7 +369,7 @@ public sealed partial class MainWindow : Window, IDialogService
         };
         if (page.Length == 0) return;
         sender.Text = "";
-        await NavigateAsync(page);
+        await NavigateToAsync(page);
         if (version is not null && _pages.TryGetValue("versions", out var pageView) &&
             pageView is VersionsPage versionsPage)
             versionsPage.SelectVersion(version.Id);

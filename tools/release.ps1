@@ -40,10 +40,17 @@ try {
     & $dotnet publish $project -c Release -p:Platform=x64 -o $staging -v minimal
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
 
+    # 先校验再删除：反过来写的话，下面的检查永远不会触发，等于没有防护。
     $data = Join-Path $staging 'data'
-    if (Test-Path $data) { Remove-Item $data -Recurse -Force }
     $config = Join-Path $data 'config.json'
-    if (Test-Path $config) { throw 'Refusing to publish config.json.' }
+    if (Test-Path $config) {
+        throw "Refusing to publish: $config exists and contains encrypted account tokens."
+    }
+    if (Test-Path $data) { Remove-Item $data -Recurse -Force }
+
+    # 符号文件里带开发机的绝对源码路径，不要进发布包。
+    Get-ChildItem $staging -Filter '*.pdb' -Recurse -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 
     Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip -CompressionLevel Optimal
     Write-Host "Published: $zip"

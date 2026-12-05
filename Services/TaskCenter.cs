@@ -137,6 +137,12 @@ public sealed class TaskCenter
 
     public int RunningCount => Items.Count(x => x.IsRunning);
 
+    /// <summary>
+    /// 固定 UI 线程的 Dispatcher（在窗口构造时调用）。首次 <see cref="Start"/> 若发生在
+    /// 后台线程，<c>_dispatcher</c> 会是 null，之后集合操作就可能跨线程。
+    /// </summary>
+    public void EnsureDispatcher(DispatcherQueue dispatcher) => _dispatcher ??= dispatcher;
+
     public TaskProgressHandle Start(string title, bool cancelable, string initialStatus)
     {
         _dispatcher ??= DispatcherQueue.GetForCurrentThread();
@@ -170,19 +176,37 @@ public sealed class TaskCenter
             }));
     }
 
-    /// <summary>重跑失败任务的续传动作；旧项从列表移除，新任务重新出现在顶部。</summary>
+    /// <summary>
+    /// 重跑失败任务的续传动作。
+    ///
+    /// 不预先移除旧项：重试闭包可能因为页面守卫（例如 `_installing`）直接返回，
+    /// 那样任务会无声消失。这里先执行闭包，闭包成功后通常会自己建立新任务，
+    /// 旧项保留在列表里由用户点 × 清除。
+    /// </summary>
     public void Retry(TaskItem item)
     {
         var work = item.Retry;
         if (work is null) return;
-        RemoveItem(item);
-        _ = RunRetryAsync(work);
+        item.Retry = null;          // 防止重复点击
+        item.Status = "正在重试…";
+        _ = RunRetryAsync(item, work);
     }
 
-    private static async Task RunRetryAsync(Func<Task> work)
+    private async Task RunRetryAsync(TaskItem item, Func<Task> work)
     {
-        try { await work().ConfigureAwait(false); }
-        catch (Exception ex) { Log.Warn("重试任务失败", ex); }
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("重试任务失败", ex);
+            OnUi(() =>
+            {
+                item.Status = "重试失败";
+                item.ErrorMessage = ex.Message;
+            });
+        }
     }
 
     public void Cancel(TaskItem item)
@@ -195,12 +219,12 @@ public sealed class TaskCenter
         });
     }
 
-    /// <summary>移除单条（关闭按钮 / 取消后的 Hide 调用）。</summary>
     public void RemoveItem(TaskItem item)
     {
         OnUi(() =>
         {
             if (!Items.Remove(item)) return;
+            try { item.Cancellation.Dispose(); } catch { }
             Changed?.Invoke(this, EventArgs.Empty);
         });
     }

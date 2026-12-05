@@ -116,6 +116,50 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Text="更新" Style="{StaticResource SectionTitleStyle}"/>
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel>
+                    <Grid Padding="16,14" ColumnSpacing="18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="更新源" Style="{StaticResource SettingTitleStyle}"/>
+                            <TextBlock Text="检查新版本时使用的服务器。直连 GitHub 失败时可改用镜像前缀。"
+                                       Style="{StaticResource SettingDescriptionStyle}"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <ComboBox x:Name="UpdateSourceCombo" Width="150" SelectionChanged="UpdateSource_SelectionChanged">
+                                <ComboBoxItem Content="GitHub 官方" Tag="GitHub"/>
+                                <ComboBoxItem Content="镜像加速" Tag="Mirror"/>
+                            </ComboBox>
+                            <TextBox x:Name="UpdateMirrorBox" Width="230" FontSize="11.5"
+                                     PlaceholderText="镜像前缀，如 https://gh-proxy.com/"
+                                     LostFocus="UpdateMirror_LostFocus"/>
+                        </StackPanel>
+                    </Grid>
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="16,0"/>
+                    <Grid Padding="16,14" ColumnSpacing="18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="版本更新" Style="{StaticResource SettingTitleStyle}"/>
+                            <TextBlock x:Name="UpdateStatus" Text="尚未检查更新。"
+                                       Style="{StaticResource SettingDescriptionStyle}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button x:Name="CheckUpdateButton" Content="检查更新" Click="CheckUpdate_Click"/>
+                            <Button x:Name="InstallUpdateButton" Content="下载并安装"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Click="InstallUpdate_Click" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
             <TextBlock Text="Microsoft 登录" Style="{StaticResource SectionTitleStyle}"/>
             <Border Style="{StaticResource CardStyle}">
                 <StackPanel>

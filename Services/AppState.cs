@@ -20,6 +20,9 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>下载 / 安装 / 启动任务列表，绑定在「下载游戏」页。</summary>
     public TaskCenter Tasks { get; } = new();
 
+    /// <summary>检查更新与下载安装包。</summary>
+    public UpdateService Updates { get; private set; } = null!;
+
     public AppSettings Settings => Config.Settings;
     public ObservableCollection<Account> Accounts { get; } = new();
     public ObservableCollection<InstalledVersion> InstalledVersions { get; } = new();
@@ -104,6 +107,7 @@ public sealed class AppState : INotifyPropertyChanged
         Config.Load();
         Versions = new VersionService(Config, Java);
         Launcher = new LaunchService(Config, Versions, Java, Auth);
+        Updates = new UpdateService(Config);
 
         Accounts.Clear();
         foreach (var account in Settings.Accounts)

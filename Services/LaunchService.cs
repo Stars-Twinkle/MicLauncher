@@ -153,6 +153,22 @@ public sealed class LaunchService
         var early = Task.Delay(1600, ct);
         var exit = process.WaitForExitAsync(ct);
         var completed = await Task.WhenAny(early, exit).ConfigureAwait(false);
+
+        // 在 1.6 秒探测窗口内取消时，Task.Delay 会先完成（它被取消）。
+        // 不能因此判定"启动成功"：按用户意图取消，并把已经拉起的进程结束掉。
+        if (ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("取消启动时结束进程失败", ex);
+            }
+            ct.ThrowIfCancellationRequested();
+        }
+
         if (completed == exit && process.HasExited)
         {
             var tail = ReadLogTail(logPath, 2600);

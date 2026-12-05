@@ -48,6 +48,14 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             MemoryBox.Value = Math.Clamp(s.MemoryMb, 1024, 65536);
             ThreadsBox.Value = Math.Clamp(s.DownloadThreads, 4, 64);
             SourceCombo.SelectedIndex = s.DownloadSource == "BMCLAPI" ? 1 : 0;
+
+            var updateTag = s.UpdateSource == "Mirror" ? "Mirror" : "GitHub";
+            UpdateSourceCombo.SelectedItem = UpdateSourceCombo.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(x => (string?)x.Tag == updateTag);
+            UpdateMirrorBox.Text = s.UpdateMirror;
+            UpdateMirrorBox.Visibility = updateTag == "Mirror" ? Visibility.Visible : Visibility.Collapsed;
+            UpdateStatus.Text = $"当前版本 v{AppInfo.Version}。尚未检查更新。";
+
             HideAfterLaunchToggle.IsOn = s.HideAfterLaunch;
             UpdateJavaDescription();
             SaveStatus.Text = "所有设置均保存在本机，修改后立即生效。";
@@ -70,6 +78,102 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     {
         _state.Config.Save();
         SaveStatus.Text = message + "  ·  " + DateTime.Now.ToString("HH:mm:ss");
+    }
+
+    // ---------------- 更新 ----------------
+    private UpdateInfo? _pendingUpdate;
+
+    private void UpdateSource_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        var tag = (UpdateSourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "GitHub";
+        _state.Settings.UpdateSource = tag;
+        UpdateMirrorBox.Visibility = tag == "Mirror" ? Visibility.Visible : Visibility.Collapsed;
+        InstallUpdateButton.Visibility = Visibility.Collapsed;
+        _pendingUpdate = null;
+        Save("更新源已保存");
+    }
+
+    private void UpdateMirror_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _state.Settings.UpdateMirror = UpdateMirrorBox.Text.Trim();
+        Save("镜像地址已保存");
+    }
+
+    private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        CheckUpdateButton.IsEnabled = false;
+        InstallUpdateButton.Visibility = Visibility.Collapsed;
+        UpdateStatus.Text = "正在检查更新…";
+        try
+        {
+            _pendingUpdate = await _state.Updates.CheckAsync();
+            if (_pendingUpdate is null)
+            {
+                UpdateStatus.Text = $"已是最新版本（v{AppInfo.Version}）。";
+            }
+            else
+            {
+                UpdateStatus.Text = $"发现新版本 v{_pendingUpdate.Version}（当前 v{AppInfo.Version}）。";
+                InstallUpdateButton.Content = $"下载并安装 {_pendingUpdate.Version}";
+                InstallUpdateButton.Visibility = Visibility.Visible;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("检查更新失败", ex);
+            _pendingUpdate = null;
+            UpdateStatus.Text = "检查更新失败：" + ex.Message;
+        }
+        finally
+        {
+            CheckUpdateButton.IsEnabled = true;
+        }
+    }
+
+    private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate is null) return;
+        var info = _pendingUpdate;
+        var task = _shell.ShowTaskProgress($"正在下载更新 {info.Version}", cancelable: true, "正在准备…");
+        var progress = new Progress<InstallProgress>(p =>
+        {
+            var percent = Math.Clamp((int)Math.Round(p.Fraction * 100), 0, 100);
+            task.Report(p.Stage, percent, p.Detail);
+        });
+
+        try
+        {
+            var path = await _state.Updates.DownloadInstallerAsync(info, progress, task.Token);
+            task.Complete("更新已下载", Path.GetFileName(path));
+
+            var confirmed = await _shell.ConfirmAsync("安装更新",
+                $"安装包已下载：{Path.GetFileName(path)}\r\n\r\n" +
+                "继续后将关闭当前启动器并运行安装程序，安装位置会沿用上一次的选择。",
+                "关闭并安装");
+            if (!confirmed) return;
+
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            Log.Info($"已启动更新安装程序：{path}");
+            Application.Current.Exit();
+        }
+        catch (OperationCanceledException)
+        {
+            task.Hide();
+            _state.Updates.CleanupPartial();
+            _shell.Toast("已取消更新", "已删除未完成的安装包。", ToastKind.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("下载更新失败", ex);
+            task.Fail($"下载更新失败：{ex.Message}", () =>
+            {
+                InstallUpdate_Click(this, new RoutedEventArgs());
+                return Task.CompletedTask;
+            });
+            _shell.Toast("下载更新失败", "可在「任务列表」里点继续。", ToastKind.Error);
+        }
     }
 
     private void GameDir_LostFocus(object sender, RoutedEventArgs e)

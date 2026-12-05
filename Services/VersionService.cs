@@ -1144,7 +1144,10 @@ public sealed class VersionService
                 File.Copy(source, destination);
         }
 
-        await RemoveVersionResourcesAsync(versionDir, selected, ct).ConfigureAwait(false);
+        // 整合包版本的 mods 是导入时直接放进去的，不经过"版本资源"清单；
+        // 若这里用空集合去比对，会把用户在资源页勾选复制进来的内容一起删掉。
+        if (!isModpack)
+            await RemoveVersionResourcesAsync(versionDir, selected, ct).ConfigureAwait(false);
 
         foreach (var relative in selected) CopyVersionResource(versionDir, relative);
 
@@ -1459,9 +1462,50 @@ public sealed class VersionService
     public async Task DeleteVersionAsync(string versionId)
     {
         var dir = Path.Combine(VersionsDirectory, versionId);
+        // 别名版本（自定义名字的壳）删除后，要把被它隐藏的源版本放出来，
+        // 否则源目录永远带着 .mic-hidden，在版本列表里消失。
+        var hiddenParent = FindHiddenParent(dir);
         if (Directory.Exists(dir))
             await Task.Run(() => Directory.Delete(dir, true)).ConfigureAwait(false);
+        ReleaseHidden(hiddenParent);
         Log.Info($"已删除版本 {versionId}。");
+    }
+
+    private string? FindHiddenParent(string versionDir)
+    {
+        try
+        {
+            var json = Path.Combine(versionDir, Path.GetFileName(versionDir) + ".json");
+            if (!File.Exists(json)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(json));
+            var root = doc.RootElement;
+            // 只有别名壳（带 micLoader）才有隐藏的源目录。
+            if (!root.TryGetProperty("micLoader", out _)) return null;
+            var inherits = root.TryGetProperty("inheritsFrom", out var el) ? el.GetString() : null;
+            if (string.IsNullOrWhiteSpace(inherits)) return null;
+            var parentDir = Path.Combine(VersionsDirectory, inherits);
+            return Directory.Exists(parentDir) ? parentDir : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void ReleaseHidden(string? parentDir)
+    {
+        if (parentDir is null) return;
+        try
+        {
+            var marker = Path.Combine(parentDir, ".mic-hidden");
+            if (!File.Exists(marker)) return;
+            File.Delete(marker);
+            Log.Info($"已恢复被别名隐藏的版本：{Path.GetFileName(parentDir)}");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("恢复被隐藏的版本失败", ex);
+        }
     }
 
     public string VersionDirectory(string versionId) => Path.Combine(VersionsDirectory, versionId);
@@ -1724,16 +1768,41 @@ public sealed class VersionService
             ? value.GetString()
             : null;
 
+    /// <summary>
+    /// 统计版本目录大小。跳过 junction / 符号链接（例如共享存档的 <c>saves</c>），
+    /// 否则会把整份全局存档算进每个版本，扫描也明显变慢。
+    /// </summary>
     private static long SafeDirectorySize(string dir)
     {
-        try
+        long total = 0;
+        var pending = new Stack<string>();
+        pending.Push(dir);
+        while (pending.Count > 0)
         {
-            return new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(x =>
+            var current = pending.Pop();
+            try
             {
-                try { return x.Length; } catch { return 0L; }
-            });
+                foreach (var file in Directory.EnumerateFiles(current))
+                {
+                    try { total += new FileInfo(file).Length; } catch { }
+                }
+                foreach (var sub in Directory.EnumerateDirectories(current))
+                {
+                    try
+                    {
+                        // ReparsePoint 就是 junction / symlink，直接跳过。
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue;
+                        pending.Push(sub);
+                    }
+                    catch { }
+                }
+            }
+            catch
+            {
+                // 权限不足或目录刚被删：跳过这一段，别让整个扫描失败。
+            }
         }
-        catch { return 0; }
+        return total;
     }
 
     private sealed class ProgressReporter

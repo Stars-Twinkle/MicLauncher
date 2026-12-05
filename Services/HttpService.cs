@@ -53,7 +53,9 @@ public static class HttpService
             // be tens of megabytes on a slow link. The UI provides explicit cancellation.
             DefaultRequestVersion = HttpVersion.Version11,
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
-            Timeout = TimeSpan.FromMinutes(8)
+            // 下载通道放宽超时：8 分钟会掐断大文件（整合包/Java 动辄几十上百 MB），
+            // 取消由 UI 的 CancellationToken 负责。
+            Timeout = decompress ? TimeSpan.FromMinutes(8) : TimeSpan.FromMinutes(60)
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(
             $"MicLauncher/{AppInfo.Version} (Windows; +https://github.com/Stars-Twinkle/MicLauncher)");

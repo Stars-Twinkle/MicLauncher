@@ -194,6 +194,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private async Task ShowDetailAsync()
     {
         _detailCts?.Cancel();
+        // 切换版本时也要丢掉上一个版本的加载器请求，否则它晚返回会用旧版本覆盖新的。
+        _loaderCts?.Cancel();
         _detailCts = new CancellationTokenSource();
         var cts = _detailCts;
         var summary = _selected;
@@ -205,7 +207,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
 
         PreviewVersion.Text = summary.Id;
         VersionDetailTitle.Text = summary.Id;
-        DetailDate.Text = summary.ReleaseTime.ToLocalTime().ToString("yyyy年M月d日");
+        DetailDate.Text = summary.ReleaseTime == default
+            ? "—"
+            : summary.ReleaseTime.ToLocalTime().ToString("yyyy年M月d日");
         DetailId.Text = summary.Id;
         DetailSize.Text = "正在计算…";
         DetailNote.Text = "正在读取版本元数据…";
@@ -1084,12 +1088,14 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 "neoforge" => "NeoForge",
                 _ => _loaderKind
             };
+        // 记录本次安装的目标版本：重试时必须还装同一个，不能跟随用户后来的选择。
+        var installTarget = _selected?.Id;
         // 记录开始前的版本目录：取消时据此删除本次产生的半成品版本（已存在的版本不动）。
         var versionDirsBefore = _state.Versions.SnapshotVersionDirectories();
 
         var title = _loaderKind == "vanilla"
-            ? $"正在下载 {_selected.Id}"
-            : $"正在安装 {loaderLabel} · {_selected.Id}";
+            ? $"正在下载 {installTarget}"
+            : $"正在安装 {loaderLabel} · {installTarget}";
         var task = _shell.ShowTaskProgress(title, cancelable: true, "正在准备…");
         var ct = task.Token;
 
@@ -1104,37 +1110,39 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             task.Report(p.Stage, percent, detail);
         });
 
+        // 用局部引用：字段的可空性在 await 之后不再被编译器跟踪。
+        var version = _selected!;
         try
         {
             InstalledVersion? installed = null;
             switch (_loaderKind)
             {
                 case "fabric":
-                    installed = await _state.Versions.InstallFabricAsync(_selected.Id, _selectedLoader!.Version,
+                    installed = await _state.Versions.InstallFabricAsync(version.Id, _selectedLoader!.Version,
                         progress, ct);
                     break;
                 case "quilt":
-                    installed = await _state.Versions.InstallQuiltAsync(_selected.Id, _selectedLoader!.Version,
+                    installed = await _state.Versions.InstallQuiltAsync(version.Id, _selectedLoader!.Version,
                         progress, ct);
                     break;
                 case "forge":
-                    installed = await _state.Versions.InstallForgeAsync(_selected, _selectedLoader!.Version,
+                    installed = await _state.Versions.InstallForgeAsync(version, _selectedLoader!.Version,
                         progress, ct);
                     break;
                 case "neoforge":
-                    installed = await _state.Versions.InstallNeoForgeAsync(_selected, _selectedLoader!.Version,
+                    installed = await _state.Versions.InstallNeoForgeAsync(version, _selectedLoader!.Version,
                         progress, ct);
                     break;
                 default:
-                    await _state.Versions.InstallVanillaAsync(_selected, progress, ct);
+                    await _state.Versions.InstallVanillaAsync(version, progress, ct);
                     break;
             }
 
             var source = installed
                          ?? _state.InstalledVersions.FirstOrDefault(x =>
-                             x.Id.Equals(_selected.Id, StringComparison.OrdinalIgnoreCase))
+                             x.Id.Equals(version.Id, StringComparison.OrdinalIgnoreCase))
                          ?? (await _state.Versions.ScanInstalledAsync())
-                         .FirstOrDefault(x => x.Id.Equals(_selected.Id, StringComparison.OrdinalIgnoreCase));
+                         .FirstOrDefault(x => x.Id.Equals(version.Id, StringComparison.OrdinalIgnoreCase));
             var customName = VersionNameBox.Text.Trim();
             if (source is not null && !string.IsNullOrWhiteSpace(customName) &&
                 !customName.Equals(source.Id, StringComparison.OrdinalIgnoreCase))
@@ -1152,10 +1160,10 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 }
             }
 
-            _state.Settings.SelectedVersionId = installed?.Id ?? _selected.Id;
+            _state.Settings.SelectedVersionId = installed?.Id ?? version.Id;
             await _state.RefreshVersionsAsync();
             var detailText = installed is null
-                ? $"{_selected.Id} 已准备就绪，可以启动游戏。"
+                ? $"{version.Id} 已准备就绪，可以启动游戏。"
                 : $"{installed.DisplayName} 已准备就绪，可以启动游戏。";
             task.Complete("安装完成", detailText);
             _shell.Toast("安装完成", detailText, ToastKind.Success);
@@ -1186,6 +1194,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             // 不再弹模态框：失败原因留在任务列表，已下载的文件保留，可直接点「继续」重试。
             task.Fail($"安装失败：{ex.Message}", () =>
             {
+                if (!string.Equals(_selected?.Id, installTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    _shell.Toast("安装目标已变化", "请在版本列表重新选择要安装的版本。", ToastKind.Info);
+                    return Task.CompletedTask;
+                }
                 Install_Click(this, new RoutedEventArgs());
                 return Task.CompletedTask;
             });

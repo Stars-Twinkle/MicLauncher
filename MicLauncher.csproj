@@ -19,7 +19,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyTitle>MicLauncher</AssemblyTitle>
     <Product>MicLauncher</Product>
-    <Version>1.0.5</Version>
+    <Version>1.0.6</Version>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
@@ -51,8 +51,14 @@
     <RemoveDir Directories="$(PublishDir)data" />
   </Target>
   <Target Name="StripAccountDataFromPublish" AfterTargets="Publish">
-    <RemoveDir Directories="$(PublishDir)data" />
+    <!-- 先断言再删除：顺序反了的话这个 Error 永远不会触发。 -->
     <Error Condition="Exists('$(PublishDir)data\config.json')"
            Text="发布目录中仍存在 data/config.json，已中止发布以防泄露登录令牌。"/>
+    <RemoveDir Directories="$(PublishDir)data" />
+    <ItemGroup>
+      <!-- 符号文件带有开发机绝对路径，不进发布包。 -->
+      <_PublishPdb Include="$(PublishDir)**\*.pdb"/>
+    </ItemGroup>
+    <Delete Files="@(_PublishPdb)" ContinueOnError="true"/>
   </Target>
 </Project>

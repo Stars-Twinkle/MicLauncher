@@ -10,6 +10,12 @@ public sealed class AppSettings
     public int MemoryMb { get; set; } = 4096;
     public int DownloadThreads { get; set; } = 12;
     public string DownloadSource { get; set; } = "Official";
+
+    /// <summary>更新源：GitHub 官方或镜像。</summary>
+    public string UpdateSource { get; set; } = "GitHub";
+
+    /// <summary>镜像前缀，形如 https://gh-proxy.com/，仅在 UpdateSource=Mirror 时使用。</summary>
+    public string UpdateMirror { get; set; } = "https://gh-proxy.com/";
     public string MsaClientId { get; set; } = "";
     public string MsaProfile { get; set; } = "mic";
     public string Accent { get; set; } = "Green";
