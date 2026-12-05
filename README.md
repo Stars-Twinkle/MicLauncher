@@ -72,11 +72,20 @@ dotnet build MicLauncher.csproj -c Debug -p:Platform=x64
 dotnet run --project MicLauncher.csproj -p:Platform=x64
 ```
 
+或直接用仓库脚本（已封装上面的构建坑；执行策略受限时用 `.cmd` 版本）：
+
+```powershell
+.\tools\build.ps1 -Run          # 构建并启动
+tools\build.cmd -Run            # 同上，不受 PowerShell 执行策略限制
+```
+
 或直接启动：
 
 ```text
 bin/x64/Debug/net8.0-windows10.0.19041.0/win-x64/MicLauncher.exe
 ```
+
+只需要 .NET 8 SDK，不需要 Visual Studio 或单独安装 Windows SDK。更多开发细节见 [docs/dev](docs/dev/README.md)。
 
 ### 发布便携版
 
@@ -106,15 +115,25 @@ MicLauncher/
 ├─ Views/                           主页、下载、版本、账户、设置
 ├─ Services/
 │  ├─ MicrosoftAuthService.cs       设备码登录 + Xbox/Minecraft 令牌链
-│  ├─ VersionService.cs             Mojang 清单、下载补全、Fabric
+│  ├─ VersionService.cs             Mojang 清单、下载补全、加载器与整合包
 │  ├─ JavaService.cs                Java 扫描与 Azul Zulu 自动安装
 │  ├─ LaunchService.cs              版本解析与 JVM 启动
 │  ├─ AppState.cs                   配置、账户、版本、Java 状态
 │  └─ ConfigService.cs              便携配置 / 日志 / 缓存路径
 ├─ Models/                          配置、账户、版本元数据模型
 ├─ Assets/                          图标、主页背景
-└─ tools/make_assets.py             生成原创界面素材
+├─ docs/dev/                        开发文档（构建、架构、问题清单）
+└─ tools/
+   ├─ build.ps1 / build.cmd         构建与运行
+   ├─ release.ps1                   便携版发布
+   └─ make_assets.py                生成原创界面素材
 ```
+
+## 开发文档
+
+- [01-构建与运行](docs/dev/01-环境与构建.md) — 构建命令、两个必踩的坑、目录结构、开发约定
+- [02-架构与模块详解](docs/dev/02-架构与模块详解.md) — 分层、启动序列、服务机制、数据流、线程模型、不变量
+- [03-问题清单与路线图](docs/dev/03-问题清单与路线图.md) — 缺陷清单（含 `文件:行号` 与修法）、扩展点、路线图
 
 ## 首次启动
 
