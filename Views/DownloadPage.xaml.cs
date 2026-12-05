@@ -32,6 +32,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private bool _loaded;
     private bool _filtering;
     private bool _installing;
+    private bool _communityMode;
     private CancellationTokenSource? _detailCts;
     private CancellationTokenSource? _loaderCts;
     private string _loaderKind = "vanilla";
@@ -63,6 +64,10 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     public async Task OnShownAsync()
     {
         SourceLabel.Text = _state.Settings.DownloadSource == "BMCLAPI" ? "BMCLAPI 镜像源" : "MOJANG 官方源";
+        // 页面是缓存复用的，回来时按当前页签重新校正一次可见性，
+        // 避免异步搜索 / 详情页残留把别的层盖上来。
+        _communityMode = DownloadModeBar.SelectedItem == DownloadModeBar.Items[1];
+        ApplyModeVisibility();
         RefreshCommunityFilters();
         if (!_loaded) await LoadManifestAsync(false);
         else
@@ -434,20 +439,54 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
 
     private async void DownloadModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
-        var community = sender.SelectedItem == sender.Items[1];
-        // 切换模式时无条件收起项目详情页，否则它会一直盖住目标页面。
-        CommunityDetailView.Visibility = Visibility.Collapsed;
-        VanillaContent.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
-        CommunityView.Visibility = community ? Visibility.Visible : Visibility.Collapsed;
-        SearchBox.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
-        FilterCombo.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
-        VersionCount.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
-        PageTitle.Text = community ? "社区内容" : "下载游戏";
-        PageSubtitle.Text = community
+        _communityMode = sender.SelectedItem == sender.Items[1];
+        ApplyModeVisibility();
+        PageTitle.Text = _communityMode ? "社区内容" : "下载游戏";
+        PageSubtitle.Text = _communityMode
             ? "从 Modrinth 或 CurseForge 下载 Mod、整合包、数据包、资源包与光影。"
             : "选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。";
-        AnimateIn(community ? CommunityView : VanillaContent);
-        if (community && _communityItems.Count == 0) await SearchCommunityAsync();
+        AnimateIn(_communityMode ? CommunityView : VanillaContent);
+        if (_communityMode && _communityItems.Count == 0) await SearchCommunityAsync();
+    }
+
+    /// <summary>
+    /// 按当前页签统一设置三层的可见性。
+    ///
+    /// 只有这里（以及明确的"打开/关闭社区详情"）能改这几个 Visibility。
+    /// 之前 <see cref="SearchCommunityAsync"/> 会在响应回来时无条件把 CommunityView
+    /// 设为可见，导致切回「原版游戏」后社区列表又盖上来。
+    /// </summary>
+    private void ApplyModeVisibility()
+    {
+        CommunityDetailView.Visibility = Visibility.Collapsed;
+        VanillaContent.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
+        CommunityView.Visibility = _communityMode ? Visibility.Visible : Visibility.Collapsed;
+        SearchBox.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
+        FilterCombo.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
+        VersionCount.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>取消后清理：删除 .part 残片；目标文件若是本次新建的也一并删除（原有文件不动）。</summary>
+    private static void DeletePartialDownload(string? path, bool existedBefore)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            if (File.Exists(path + ".part")) File.Delete(path + ".part");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("删除下载残片失败", ex);
+        }
+        if (existedBefore) return;
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("删除未完成的下载文件失败", ex);
+        }
     }
 
     private async void CommunityFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -544,6 +583,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             // A search can finish after the user opened a project; never throw
             // the list back over the full-width project page.
             if (CommunityDetailView.Visibility == Visibility.Visible) return;
+            // 同理：用户可能已经切回「原版游戏」，此时只更新数据，不要改可见性。
+            if (!_communityMode) return;
             _communityItems.Clear();
             _communityFile = null;
             _communityFiles = new List<CommunityFile>();
@@ -934,6 +975,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
         var item = _communitySelected;
         var file = _communityFile;
+        // 取消时用来清理：本次下载的目标文件，以及它在开始前是否已存在。
+        string? downloadedPath = null;
+        var existedBefore = false;
         var task = _shell.ShowTaskProgress("正在下载社区内容", cancelable: true, "正在准备下载…");
         CommunityDownloadButton.IsEnabled = false;
         try
@@ -948,6 +992,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 var temp = Path.Combine(ConfigService.CacheDirectory, "modpacks",
                     Path.ChangeExtension(fileName, ".mrpack"));
                 Directory.CreateDirectory(Path.GetDirectoryName(temp)!);
+                downloadedPath = temp;
                 task.Report("下载整合包", 20, fileName);
                 await HttpService.DownloadFileAsync(file.Url, temp, null, task.Token);
                 task.Report("导入整合包", 60, "正在创建独立版本…");
@@ -968,6 +1013,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 var targetDir = Path.Combine(_state.Settings.GameDirectory, folder);
                 Directory.CreateDirectory(targetDir);
                 var target = Path.Combine(targetDir, fileName);
+                downloadedPath = target;
+                existedBefore = File.Exists(target);
                 task.Report("下载中", 20, fileName);
                 await HttpService.DownloadFileAsync(file.Url, target, null, task.Token);
                 task.Complete("下载完成", $"{fileName} 已保存到 {folder}。");
@@ -977,7 +1024,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         catch (OperationCanceledException)
         {
             task.Hide();
-            _shell.Toast("下载已取消", "已完成的文件会保留。", ToastKind.Info);
+            DeletePartialDownload(downloadedPath, existedBefore);
+            _shell.Toast("下载已取消", "已删除本次下载的内容。", ToastKind.Info);
         }
         catch (Exception ex)
         {
@@ -1036,6 +1084,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 "neoforge" => "NeoForge",
                 _ => _loaderKind
             };
+        // 记录开始前的版本目录：取消时据此删除本次产生的半成品版本（已存在的版本不动）。
+        var versionDirsBefore = _state.Versions.SnapshotVersionDirectories();
+
         var title = _loaderKind == "vanilla"
             ? $"正在下载 {_selected.Id}"
             : $"正在安装 {loaderLabel} · {_selected.Id}";
@@ -1113,13 +1164,21 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         catch (OperationCanceledException)
         {
             task.Hide();
-            _shell.Toast("下载已取消", "已下载的完整文件会被保留，下次可继续。", ToastKind.Info);
+            var removed = _state.Versions.CleanupIncompleteVersions(versionDirsBefore);
+            ApplyFilter();
+            _shell.Toast("下载已取消", removed > 0
+                ? $"已删除本次未完成的内容（{removed} 个版本目录）。"
+                : "已取消，没有产生可清理的内容。", ToastKind.Info);
         }
         catch (Exception ex) when (ct.IsCancellationRequested)
         {
             Log.Info($"下载取消：{ex.GetType().Name}");
             task.Hide();
-            _shell.Toast("下载已取消", "已下载的完整文件会被保留，下次可继续。", ToastKind.Info);
+            var removed = _state.Versions.CleanupIncompleteVersions(versionDirsBefore);
+            ApplyFilter();
+            _shell.Toast("下载已取消", removed > 0
+                ? $"已删除本次未完成的内容（{removed} 个版本目录）。"
+                : "已取消，没有产生可清理的内容。", ToastKind.Info);
         }
         catch (Exception ex)
         {

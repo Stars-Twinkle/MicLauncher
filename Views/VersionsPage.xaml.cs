@@ -565,9 +565,10 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         await ImportModpackAsync(file.Path);
     }
 
-    /// <summary>导入整合包。失败时把原因留在任务列表，已下载的文件保留，可点「继续」重试。</summary>
+    /// <summary>导入整合包。失败时把原因留在任务列表，可点「继续」重试；取消则删除本次产生的半成品。</summary>
     private async Task ImportModpackAsync(string packPath)
     {
+        var versionDirsBefore = _state.Versions.SnapshotVersionDirectories();
         var task = _shell.ShowTaskProgress("正在导入整合包", cancelable: true, "正在解析整合包…");
         var progress = new Progress<InstallProgress>(p =>
         {
@@ -593,7 +594,12 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         catch (OperationCanceledException)
         {
             task.Hide();
-            _shell.Toast("已取消导入", "已下载的文件会保留。", ToastKind.Info);
+            var removed = _state.Versions.CleanupIncompleteVersions(versionDirsBefore);
+            await _state.RefreshVersionsAsync();
+            Rebuild();
+            _shell.Toast("已取消导入", removed > 0
+                ? $"已删除本次未完成的整合包内容（{removed} 个版本目录）。"
+                : "已取消，没有产生可清理的内容。", ToastKind.Info);
         }
         catch (Exception ex)
         {

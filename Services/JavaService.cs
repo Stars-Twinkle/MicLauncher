@@ -118,6 +118,27 @@ public sealed class JavaService
         return Candidates;
     }
 
+    /// <summary>
+    /// 删除 Java 下载残片（用户取消后调用）。完整的 zip 缓存会保留，
+    /// 因为那是有效内容；只清掉不可能再用到的 <c>.part</c>。
+    /// </summary>
+    public void CleanupPartialDownloads()
+    {
+        try
+        {
+            var dir = Path.Combine(ConfigService.CacheDirectory, "java");
+            if (!Directory.Exists(dir)) return;
+            foreach (var file in Directory.EnumerateFiles(dir, "*.part"))
+            {
+                try { File.Delete(file); } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("清理 Java 下载残片失败", ex);
+        }
+    }
+
     public async Task<JavaInfo> InstallJavaRuntimeAsync(int major, IProgress<JavaInstallProgress>? progress = null,
         CancellationToken ct = default)
     {

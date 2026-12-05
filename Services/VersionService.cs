@@ -1468,6 +1468,57 @@ public sealed class VersionService
     public string LibrariesPath => LibrariesDirectory;
     public string AssetsPath => AssetsDirectory;
 
+    /// <summary>快照当前所有版本目录，配合 <see cref="CleanupIncompleteVersions"/> 做取消后的清理。</summary>
+    public IReadOnlyCollection<string> SnapshotVersionDirectories()
+    {
+        try
+        {
+            return Directory.Exists(VersionsDirectory)
+                ? Directory.GetDirectories(VersionsDirectory)
+                : Array.Empty<string>();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取版本目录失败", ex);
+            return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// 删除本次任务期间新建、且仍带 <c>.mic-installing</c> 标记的版本目录。
+    /// 用于用户取消安装 / 导入后不留半成品：开始前就存在的目录一律不动。
+    /// 返回被删除的目录数量。
+    /// </summary>
+    public int CleanupIncompleteVersions(IReadOnlyCollection<string> known)
+    {
+        var removed = 0;
+        try
+        {
+            if (!Directory.Exists(VersionsDirectory)) return 0;
+            foreach (var dir in Directory.GetDirectories(VersionsDirectory))
+            {
+                if (known.Contains(dir, StringComparer.OrdinalIgnoreCase)) continue;
+                // 只删明确处于"安装中"的目录，避免误伤别的并发任务。
+                if (!File.Exists(Path.Combine(dir, ".mic-installing"))) continue;
+                try
+                {
+                    Directory.Delete(dir, true);
+                    removed++;
+                    Log.Info($"取消后已删除未完成的版本目录：{Path.GetFileName(dir)}");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"删除未完成的版本目录失败：{dir}", ex);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("清理未完成版本失败", ex);
+        }
+        return removed;
+    }
+
     private sealed record DownloadTask(string Url, string Path, long Size, string Sha1, string Kind);
 
     private async Task DownloadFilesAsync(List<DownloadTask> tasks, string stage, double from, double to,

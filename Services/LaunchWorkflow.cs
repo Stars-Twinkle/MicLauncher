@@ -284,7 +284,8 @@ public static class LaunchWorkflow
         catch (OperationCanceledException)
         {
             task.Hide();
-            shell.Toast("已取消 Java 安装", "可以继续使用启动器，稍后再安装。", ToastKind.Info);
+            state.Java.CleanupPartialDownloads();
+            shell.Toast("已取消 Java 安装", "已删除未完成的下载残片。", ToastKind.Info);
             return false;
         }
         catch (Exception ex) when (task.Token.IsCancellationRequested)
