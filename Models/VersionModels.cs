@@ -44,8 +44,8 @@ public sealed class VersionSummary
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("type")] public string Type { get; set; } = "release";
     [JsonPropertyName("url")] public string Url { get; set; } = "";
-    [JsonPropertyName("time")] public DateTime Time { get; set; }
-    [JsonPropertyName("releaseTime")] public DateTime ReleaseTime { get; set; }
+    [JsonPropertyName("time")] [JsonConverter(typeof(LenientDateTimeConverter))] public DateTime Time { get; set; }
+    [JsonPropertyName("releaseTime")] [JsonConverter(typeof(LenientDateTimeConverter))] public DateTime ReleaseTime { get; set; }
     [JsonPropertyName("sha1")] public string Sha1 { get; set; } = "";
     [JsonPropertyName("complianceLevel")] public int ComplianceLevel { get; set; }
 
@@ -80,8 +80,8 @@ public sealed class VersionDetail
     [JsonPropertyName("arguments")] public VersionArguments? Arguments { get; set; }
     [JsonPropertyName("minecraftArguments")] public string? MinecraftArguments { get; set; }
     [JsonPropertyName("logging")] public LoggingInfo? Logging { get; set; }
-    [JsonPropertyName("releaseTime")] public DateTime ReleaseTime { get; set; }
-    [JsonPropertyName("time")] public DateTime Time { get; set; }
+    [JsonPropertyName("releaseTime")] [JsonConverter(typeof(LenientDateTimeConverter))] public DateTime ReleaseTime { get; set; }
+    [JsonPropertyName("time")] [JsonConverter(typeof(LenientDateTimeConverter))] public DateTime Time { get; set; }
     [JsonPropertyName("complianceLevel")] public int ComplianceLevel { get; set; }
     [JsonPropertyName("minimumLauncherVersion")] public int MinimumLauncherVersion { get; set; }
 }
