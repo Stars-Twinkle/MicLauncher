@@ -142,10 +142,28 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
     private async void Resources_Click(object sender, RoutedEventArgs e)
     {
         if (_selected is null) return;
-        var selected = new HashSet<string>(SelectedResources(_selected.Id), StringComparer.OrdinalIgnoreCase);
-        var panel = new StackPanel { Spacing = 6, MinWidth = 420 };
-        var boxes = new List<CheckBox>();
+        var version = _selected;
         var root = _state.Settings.GameDirectory;
+        var versionDir = _state.Versions.VersionDirectory(version.Id);
+        var selected = new HashSet<string>(SelectedResources(version.Id), StringComparer.OrdinalIgnoreCase);
+
+        // Mod 元数据要读 jar，文件多时放后台线程，避免对话框弹出前卡住 UI。
+        var mods = await Task.Run(() => ReadModMetadata(root, versionDir));
+
+        var tertiary = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
+        var critical = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
+
+        var panel = new StackPanel { Spacing = 6, MinWidth = 460 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "勾选表示把全局游戏目录里的资源纳入这个版本；取消勾选会把该资源从当前版本中卸载。" +
+                   "全局 mods / resourcepacks 等目录里的原文件不会被删除。",
+            FontSize = 10.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = tertiary
+        });
+
+        var boxes = new List<CheckBox>();
         var categories = new[]
         {
             ("mods", "Mod", "*.jar"),
@@ -153,6 +171,9 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
             ("shaderpacks", "光影包", "*.zip"),
             ("datapacks", "数据包", "*.zip")
         };
+
+        var dependentsOf = BuildDependentsIndex(mods);
+
         foreach (var (folder, title, pattern) in categories)
         {
             var dir = Path.Combine(root, folder);
@@ -160,25 +181,39 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
             var files = Directory.EnumerateFiles(dir, pattern).OrderBy(Path.GetFileName).ToList();
             var dirs = Directory.EnumerateDirectories(dir).ToList();
             if (files.Count == 0 && dirs.Count == 0) continue;
-            panel.Children.Add(new TextBlock
-            {
-                Text = title,
-                FontSize = 11,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Margin = new Thickness(0, panel.Children.Count == 0 ? 0 : 8, 0, 0)
-            });
+
+            AddSectionHeader(panel, title);
+
             foreach (var file in files)
             {
-                var relative = folder + "/" + Path.GetFileName(file);
+                var name = Path.GetFileName(file);
+                var relative = folder + "/" + name;
                 var box = new CheckBox
                 {
-                    Content = Path.GetFileName(file),
                     Tag = relative,
                     IsChecked = selected.Contains(relative)
                 };
                 boxes.Add(box);
-                panel.Children.Add(box);
+
+                if (folder == "mods" && mods.TryGetValue(name, out var meta))
+                {
+                    box.Content = BuildModLabel(meta, tertiary);
+                    panel.Children.Add(box);
+
+                    var note = BuildModDependencyNote(meta, mods, dependentsOf, tertiary, critical);
+                    if (note is not null)
+                    {
+                        note.Margin = new Thickness(26, -4, 0, 4);
+                        panel.Children.Add(note);
+                    }
+                }
+                else
+                {
+                    box.Content = name;
+                    panel.Children.Add(box);
+                }
             }
+
             foreach (var directory in dirs)
             {
                 var relative = folder + "/" + Path.GetFileName(directory);
@@ -203,8 +238,8 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         var dialog = new ContentDialog
         {
             XamlRoot = _shell.XamlRoot,
-            Title = $"版本资源 · {_selected.DisplayName}",
-            Content = new ScrollViewer { Content = panel, MaxHeight = 430, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            Title = $"版本资源 · {version.DisplayName}",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 460, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary
@@ -212,13 +247,188 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
 
         var chosen = boxes.Where(x => x.IsChecked == true).Select(x => (string)x.Tag).Distinct().ToList();
-        if (chosen.Count == 0) _state.Settings.VersionResources.Remove(_selected.Id);
-        else _state.Settings.VersionResources[_selected.Id] = chosen;
+
+        // 取消勾选前先看反向依赖：仍要保留的 Mod 是否依赖了即将卸载的项。
+        var unchecking = boxes
+            .Where(x => x.IsChecked != true)
+            .Select(x => (string)x.Tag)
+            .Where(x => selected.Contains(x) && x.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (unchecking.Count > 0 && await ConfirmRemoveDependenciesAsync(unchecking, chosen, mods)) return;
+
+        if (chosen.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
+        else _state.Settings.VersionResources[version.Id] = chosen;
         _state.Config.Save();
-        ShowDetail(_selected);
-        _shell.Toast(chosen.Count == 0 ? "已取消版本资源" : "版本资源已保存",
-            chosen.Count == 0 ? "该版本将使用全局游戏目录。" : "启动时会把选中的资源复制到版本目录。",
+
+        ResourceSyncResult sync;
+        try
+        {
+            sync = await _state.Versions.ApplyVersionResourcesAsync(version, chosen);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("同步版本资源失败", ex);
+            _shell.Toast("资源未同步", ex.Message, ToastKind.Error);
+            ShowDetail(version);
+            return;
+        }
+
+        ShowDetail(version);
+        var parts = new List<string>();
+        if (sync.Removed.Count > 0) parts.Add($"卸载 {sync.Removed.Count} 项");
+        if (sync.Added.Count > 0) parts.Add($"纳入 {sync.Added.Count} 项");
+        _shell.Toast(
+            parts.Count == 0 ? "版本资源未变化" : "版本资源已更新",
+            parts.Count == 0
+                ? "勾选状态与之前一致。"
+                : string.Join("，", parts) + "；全局目录中的原文件保持不变。",
             ToastKind.Success);
+    }
+
+    /// <summary>合并「版本目录已有」与「全局目录可纳入」的 Mod 元数据，键为文件名。</summary>
+    private static Dictionary<string, ModMetadata> ReadModMetadata(string root, string versionDir)
+    {
+        var map = new Dictionary<string, ModMetadata>(StringComparer.OrdinalIgnoreCase);
+        foreach (var meta in ModMetadataReader.ReadDirectory(Path.Combine(versionDir, "mods")))
+            map[meta.FileName] = meta;
+        foreach (var meta in ModMetadataReader.ReadDirectory(Path.Combine(root, "mods")))
+            map[meta.FileName] = meta;
+        return map;
+    }
+
+    /// <summary>modId → 依赖它的 Mod 名称列表（只统计必选依赖）。</summary>
+    private static Dictionary<string, List<string>> BuildDependentsIndex(Dictionary<string, ModMetadata> mods)
+    {
+        var index = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var meta in mods.Values)
+        {
+            foreach (var dependency in ModMetadataReader.FilterEnvironment(meta.Dependencies).Where(x => x.Required))
+            {
+                if (!index.TryGetValue(dependency.ModId, out var list))
+                    index[dependency.ModId] = list = new List<string>();
+                if (!list.Contains(meta.DisplayName, StringComparer.OrdinalIgnoreCase))
+                    list.Add(meta.DisplayName);
+            }
+        }
+        return index;
+    }
+
+    private static void AddSectionHeader(Panel panel, string title)
+    {
+        panel.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, panel.Children.Count == 0 ? 0 : 10, 0, 0)
+        });
+    }
+
+    private static StackPanel BuildModLabel(ModMetadata meta, Brush tertiary)
+    {
+        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        line.Children.Add(new TextBlock { Text = meta.DisplayName, FontSize = 12 });
+        var idText = string.IsNullOrWhiteSpace(meta.Version) ? meta.ModId : $"{meta.ModId} {meta.Version}";
+        line.Children.Add(new TextBlock
+        {
+            Text = meta.Parsed ? idText : $"{meta.FileName}（未识别元数据）",
+            FontSize = 9.5,
+            Foreground = tertiary,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        return line;
+    }
+
+    /// <summary>
+    /// 生成依赖说明：需要哪些 Mod、哪些在可用集合里缺失、以及被谁依赖。
+    /// 没有可展示信息时返回 null，避免刷屏。
+    /// </summary>
+    private static TextBlock? BuildModDependencyNote(ModMetadata meta, Dictionary<string, ModMetadata> mods,
+        Dictionary<string, List<string>> dependentsOf, Brush tertiary, Brush critical)
+    {
+        var dependencies = ModMetadataReader.FilterEnvironment(meta.Dependencies)
+            .GroupBy(x => x.ModId, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+
+        var lines = new List<(string Text, bool Missing)>();
+        if (dependencies.Count > 0)
+        {
+            var text = "依赖：" + string.Join("、", dependencies.Select(x =>
+                string.IsNullOrWhiteSpace(x.Range) ? x.ModId : $"{x.ModId} {x.Range}"));
+            var missing = dependencies.Any(x => x.Required && !mods.Values.Any(m =>
+                m.ModId.Equals(x.ModId, StringComparison.OrdinalIgnoreCase)));
+            lines.Add((text, missing));
+        }
+
+        if (dependentsOf.TryGetValue(meta.ModId, out var dependents) && dependents.Count > 0)
+        {
+            var shown = string.Join("、", dependents.Take(3));
+            if (dependents.Count > 3) shown += $" 等 {dependents.Count} 个";
+            lines.Add(( $"被依赖：{shown}", false));
+        }
+
+        if (lines.Count == 0) return null;
+
+        var block = new TextBlock
+        {
+            FontSize = 9.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = tertiary
+        };
+        foreach (var (text, missing) in lines)
+        {
+            if (block.Inlines.Count > 0) block.Inlines.Add(new Microsoft.UI.Xaml.Documents.LineBreak());
+            block.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+            {
+                Text = missing ? text + "（缺失）" : text,
+                Foreground = missing ? critical : tertiary
+            });
+        }
+        return block;
+    }
+
+    /// <summary>取消勾选被其它 Mod 依赖的项时，让用户确认（默认保留，避免误删）。</summary>
+    private async Task<bool> ConfirmRemoveDependenciesAsync(List<string> unchecking, List<string> chosen,
+        Dictionary<string, ModMetadata> mods)
+    {
+        var removedIds = new HashSet<string>(
+            unchecking.Select(x => Path.GetFileName(x))
+                .Where(mods.ContainsKey)
+                .Select(x => mods[x].ModId),
+            StringComparer.OrdinalIgnoreCase);
+        if (removedIds.Count == 0) return false;
+
+        var stillChosen = new HashSet<string>(chosen, StringComparer.OrdinalIgnoreCase);
+        var blockers = new List<string>();
+        foreach (var meta in mods.Values)
+        {
+            var relative = "mods/" + meta.FileName;
+            if (!stillChosen.Contains(relative)) continue;
+            var hit = ModMetadataReader.FilterEnvironment(meta.Dependencies)
+                .Where(x => x.Required && removedIds.Contains(x.ModId))
+                .Select(x => x.ModId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (hit.Count > 0) blockers.Add($"{meta.DisplayName} 依赖 {string.Join("、", hit)}");
+        }
+        if (blockers.Count == 0) return false;
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "仍有 Mod 依赖它",
+            Content = new TextBlock
+            {
+                Text = string.Join("\n", blockers) + "\n\n继续卸载后，这些 Mod 可能无法启动。仍要卸载吗？",
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 21
+            },
+            PrimaryButtonText = "仍要卸载",
+            CloseButtonText = "保留",
+            DefaultButton = ContentDialogButton.Close
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
     private string LastPlayed(InstalledVersion version)

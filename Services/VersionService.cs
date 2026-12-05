@@ -18,6 +18,12 @@ public sealed class InstallProgress
     public double BytesPerSecond { get; init; }
 }
 
+/// <summary>
+/// 版本资源同步结果。<see cref="Added"/> 是本次复制进版本目录的资源，
+/// <see cref="Removed"/> 是从版本目录卸载的资源（全局目录不受影响）。
+/// </summary>
+public sealed record ResourceSyncResult(IReadOnlyList<string> Added, IReadOnlyList<string> Removed);
+
 public sealed class ResolvedVersion
 {
     public string Id { get; set; } = "";
@@ -1089,7 +1095,12 @@ public sealed class VersionService
         {
             if (!_config.Settings.VersionResources.TryGetValue(version.Id, out var configured) ||
                 configured.Count == 0)
+            {
+                // 取消全部勾选时也要清掉上次复制进版本目录的资源，
+                // 否则那些 Mod 会一直留在这个版本里且再也无法被管理。
+                await RemoveVersionResourcesAsync(versionDir, Array.Empty<string>(), ct).ConfigureAwait(false);
                 return MinecraftDirectory;
+            }
             selected = configured;
         }
 
@@ -1133,55 +1144,125 @@ public sealed class VersionService
                 File.Copy(source, destination);
         }
 
+        await RemoveVersionResourcesAsync(versionDir, selected, ct).ConfigureAwait(false);
+
+        foreach (var relative in selected) CopyVersionResource(versionDir, relative);
+
+        await WriteResourceManifestAsync(versionDir, selected, ct).ConfigureAwait(false);
+        return versionDir;
+    }
+
+    /// <summary>
+    /// 立即把选中的资源同步进版本隔离目录，返回新增与被卸载的相对路径。
+    /// 用于用户在「版本资源」页保存后马上看到结果，而不必等下一次启动。
+    ///
+    /// 只读写 <c>versions/&lt;id&gt;/</c> 与全局资源目录的**读取**：
+    /// 全局 <c>mods/</c> 等目录里的原文件永远不会被修改或删除。
+    /// </summary>
+    public async Task<ResourceSyncResult> ApplyVersionResourcesAsync(InstalledVersion version,
+        IReadOnlyCollection<string> selected, CancellationToken ct = default)
+    {
+        var versionDir = Path.Combine(VersionsDirectory, version.Id);
+        Directory.CreateDirectory(versionDir);
+
+        var removed = await RemoveVersionResourcesAsync(versionDir, selected, ct).ConfigureAwait(false);
+        var added = selected.Where(x => CopyVersionResource(versionDir, x)).ToList();
+        await WriteResourceManifestAsync(versionDir, selected, ct).ConfigureAwait(false);
+        return new ResourceSyncResult(added, removed);
+    }
+
+    /// <summary>
+    /// 删除版本目录里已登记、但不在 <paramref name="keep"/> 中的资源，返回被删除的相对路径。
+    /// 路径必须落在版本目录内，绝不触碰全局游戏目录。
+    /// </summary>
+    private async Task<List<string>> RemoveVersionResourcesAsync(string versionDir, IReadOnlyCollection<string> keep,
+        CancellationToken ct)
+    {
+        var removed = new List<string>();
         var manifestPath = Path.Combine(versionDir, ".mic-resources.json");
-        var previous = new List<string>();
+        if (!File.Exists(manifestPath)) return removed;
+
+        List<string> previous;
         try
         {
-            if (File.Exists(manifestPath))
-                previous = JsonSerializer.Deserialize<List<string>>(await File.ReadAllTextAsync(manifestPath, ct)
-                    .ConfigureAwait(false)) ?? new List<string>();
+            previous = JsonSerializer.Deserialize<List<string>>(
+                await File.ReadAllTextAsync(manifestPath, ct).ConfigureAwait(false)) ?? new List<string>();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Log.Warn("读取版本资源清单失败", ex);
+            return removed;
+        }
 
-        foreach (var relative in previous.Except(selected, StringComparer.OrdinalIgnoreCase))
+        foreach (var relative in previous.Except(keep, StringComparer.OrdinalIgnoreCase))
         {
             try
             {
-                var path = Path.GetFullPath(Path.Combine(versionDir, relative));
-                if (!path.StartsWith(versionDir, StringComparison.OrdinalIgnoreCase)) continue;
-                if (File.Exists(path)) File.Delete(path);
-                else if (Directory.Exists(path)) Directory.Delete(path, true);
-            }
-            catch { }
-        }
-
-        foreach (var relative in selected)
-        {
-            var clean = relative.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
-            if (clean.Split(Path.DirectorySeparatorChar).Any(x => x == "..")) continue;
-            var source = Path.Combine(MinecraftDirectory, clean);
-            var destination = Path.Combine(versionDir, clean);
-            try
-            {
-                if (File.Exists(source))
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                    File.Copy(source, destination, true);
-                }
-                else if (Directory.Exists(source))
-                {
-                    CopyDirectory(source, destination);
-                }
+                // 越界路径（..、绝对路径）一律跳过：只允许动当前版本目录内的副本。
+                var path = VersionResourcePaths.ResolveInside(versionDir, relative);
+                if (path is null) continue;
+                if (File.Exists(path)) { File.Delete(path); removed.Add(relative); }
+                else if (Directory.Exists(path)) { Directory.Delete(path, true); removed.Add(relative); }
             }
             catch (Exception ex)
             {
-                Log.Warn($"复制版本资源失败：{relative}", ex);
+                Log.Warn($"卸载版本资源失败：{relative}", ex);
             }
         }
 
-        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(selected), Encoding.UTF8, ct)
-            .ConfigureAwait(false);
-        return versionDir;
+        if (keep.Count == 0)
+        {
+            try { if (File.Exists(manifestPath)) File.Delete(manifestPath); } catch { }
+        }
+        return removed;
+    }
+
+    /// <summary>把全局目录里的单个资源复制进版本目录；返回是否成功复制。</summary>
+    private bool CopyVersionResource(string versionDir, string relative)
+    {
+        var clean = relative.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+        if (clean.Split(Path.DirectorySeparatorChar).Any(x => x == "..")) return false;
+        var source = Path.Combine(MinecraftDirectory, clean);
+        var destination = Path.Combine(versionDir, clean);
+        try
+        {
+            if (File.Exists(source))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.Copy(source, destination, true);
+                return true;
+            }
+            if (Directory.Exists(source))
+            {
+                CopyDirectory(source, destination);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"复制版本资源失败：{relative}", ex);
+        }
+        return false;
+    }
+
+    private static async Task WriteResourceManifestAsync(string versionDir, IReadOnlyCollection<string> selected,
+        CancellationToken ct)
+    {
+        var manifestPath = Path.Combine(versionDir, ".mic-resources.json");
+        try
+        {
+            if (selected.Count == 0)
+            {
+                if (File.Exists(manifestPath)) File.Delete(manifestPath);
+                return;
+            }
+            await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(selected), Encoding.UTF8, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("写入版本资源清单失败", ex);
+        }
     }
 
     private static void CopyDirectory(string source, string destination)
