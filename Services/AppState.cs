@@ -138,12 +138,26 @@ public sealed class AppState : INotifyPropertyChanged
     ///    这里复用进行中的那次。
     /// 2. 扫描（含逐版本目录递归统计大小）整体放到线程池，避免阻塞 UI 线程，
     ///    否则连点页面会表现为整个界面卡住。
+    ///
+    /// <paramref name="force"/> 为 true 时**不复用**进行中的扫描：先等它结束，
+    /// 再重新扫一次。用于「用户可能在资源管理器里手动删过版本目录」的场景，
+    /// 否则刚删完立刻刷新会拿到删除之前的旧结果。
     /// </summary>
-    public Task RefreshVersionsAsync()
+    public async Task RefreshVersionsAsync(bool force = false)
     {
-        if (_versionScan is { IsCompleted: false }) return _versionScan;
+        if (!force && _versionScan is { IsCompleted: false })
+        {
+            await _versionScan.ConfigureAwait(true);
+            return;
+        }
+
+        if (force && _versionScan is { IsCompleted: false })
+        {
+            try { await _versionScan.ConfigureAwait(true); } catch { }
+        }
+
         _versionScan = RefreshVersionsCoreAsync();
-        return _versionScan;
+        await _versionScan.ConfigureAwait(true);
     }
 
     private async Task RefreshVersionsCoreAsync()

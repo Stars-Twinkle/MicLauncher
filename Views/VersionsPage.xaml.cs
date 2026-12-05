@@ -39,7 +39,8 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
     public async Task OnShownAsync()
     {
         _selectedId = _selected?.Id ?? _state.SelectedVersion?.Id ?? _selectedId;
-        await _state.RefreshVersionsAsync();
+        // 每次都重新探测磁盘：用户可能在资源管理器里直接删过版本目录。
+        await _state.RefreshVersionsAsync(force: true);
         Rebuild();
     }
 
@@ -530,7 +531,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
             await _state.Versions.DeleteVersionAsync(id);
             _selected = null;
             _selectedId = "";
-            await _state.RefreshVersionsAsync();
+            await _state.RefreshVersionsAsync(force: true);
             Rebuild();
             _shell.Toast("版本已删除", id, ToastKind.Success);
         }
@@ -543,7 +544,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
-        await _state.RefreshVersionsAsync();
+        await _state.RefreshVersionsAsync(force: true);
         Rebuild();
         _shell.Toast("已刷新", "本地版本列表已更新。", ToastKind.Success);
     }
@@ -580,7 +581,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         {
             var installed = await _state.Versions.ImportModpackAsync(packPath, progress, task.Token);
             _state.Settings.SelectedVersionId = installed.Id;
-            await _state.RefreshVersionsAsync();
+            await _state.RefreshVersionsAsync(force: true);
             _selectedId = installed.Id;
             _selected = _state.InstalledVersions.FirstOrDefault(x => x.Id == installed.Id);
             if (_selected is not null)
@@ -595,7 +596,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         {
             task.Hide();
             var removed = _state.Versions.CleanupIncompleteVersions(versionDirsBefore);
-            await _state.RefreshVersionsAsync();
+            await _state.RefreshVersionsAsync(force: true);
             Rebuild();
             _shell.Toast("已取消导入", removed > 0
                 ? $"已删除本次未完成的整合包内容（{removed} 个版本目录）。"

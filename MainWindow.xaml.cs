@@ -48,6 +48,8 @@ public sealed partial class MainWindow : Window, IDialogService
         _state.Tasks.TaskStarted += OnTaskStarted;
         // 固定任务列表的 UI 线程 Dispatcher，避免首个任务从后台线程建立时跨线程改集合。
         _state.Tasks.EnsureDispatcher(DispatcherQueue);
+        // 从资源管理器手动删了版本目录、再切回启动器时，自动刷新版本页。
+        Activated += MainWindow_Activated;
     }
 
     private async void OnTaskStarted(object? sender, EventArgs e)
@@ -59,6 +61,31 @@ public sealed partial class MainWindow : Window, IDialogService
         catch (Exception ex)
         {
             Log.Warn("自动切换到任务列表失败", ex);
+        }
+    }
+
+    private DateTime _lastActivateRefresh = DateTime.MinValue;
+
+    /// <summary>
+    /// 窗口重新获得焦点时刷新「版本管理」页。
+    ///
+    /// 典型场景：用户在资源管理器里手动删掉 <c>versions/&lt;id&gt;</c>，
+    /// 切回启动器后列表应当立刻反映磁盘状态，而不是继续显示已经不存在的版本。
+    /// 加 1.5 秒防抖，避免频繁 alt-tab 反复扫描。
+    /// </summary>
+    private async void MainWindow_Activated(object? sender, WindowActivatedEventArgs args)
+    {
+        if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+        if (!_ready || ContentFrame.Content is not VersionsPage versions) return;
+        if ((DateTime.UtcNow - _lastActivateRefresh).TotalSeconds < 1.5) return;
+        _lastActivateRefresh = DateTime.UtcNow;
+        try
+        {
+            await versions.OnShownAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("窗口激活后刷新版本页失败", ex);
         }
     }
 
@@ -205,6 +232,13 @@ public sealed partial class MainWindow : Window, IDialogService
             // 已经在目标页：用户排队的其它跳转不应该再被这条"原地"请求覆盖掉。
             _pendingNavigation = null;
             SyncNavSelection(key);
+            // 重新点击当前页也刷新一次。页面是缓存复用的，否则外部改动
+            //（例如在资源管理器里手删版本目录）永远看不到。
+            if (ContentFrame.Content is IRefreshablePage current)
+            {
+                try { await current.OnShownAsync(); }
+                catch (Exception ex) { Log.Warn($"页面 {key} 刷新失败", ex); }
+            }
             return;
         }
 
