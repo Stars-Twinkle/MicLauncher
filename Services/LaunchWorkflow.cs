@@ -1,9 +1,22 @@
+using System.Diagnostics;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using MicLauncher.Models;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
 
 namespace MicLauncher.Services;
 
 public static class LaunchWorkflow
 {
+    /// <summary>Java 缺失时用户的选择。</summary>
+    private enum JavaChoice
+    {
+        Cancel,
+        AutoInstall,
+        Manual
+    }
+
     public static async Task<bool> RunAsync(AppState state, MainWindow shell, InstalledVersion version)
     {
         var account = state.SelectedAccount;
@@ -26,13 +39,26 @@ public static class LaunchWorkflow
             if (java is null || java.Major < resolved.JavaMajor)
             {
                 task.Hide();
-                var current = java is null ? "当前没有检测到 Java" : $"当前检测到 {java.Display}";
-                var ok = await shell.ConfirmAsync($"需要 Java {resolved.JavaMajor}",
-                    $"{current}，但该版本需要 Java {resolved.JavaMajor} 或更高版本。\r\n\r\n" +
-                    "是否现在下载并安装 Azul Zulu JRE？下载会显示在右下角任务卡片中，不会阻塞启动器。",
-                    "自动安装", danger: false);
-                if (!ok) return false;
-                if (!await InstallJavaAsync(state, shell, resolved.JavaMajor)) return false;
+                var choice = await PromptJavaMissingAsync(shell, java, resolved.JavaMajor);
+                if (choice == JavaChoice.Cancel) return false;
+
+                if (choice == JavaChoice.AutoInstall)
+                {
+                    if (!await InstallJavaAsync(state, shell, resolved.JavaMajor)) return false;
+                }
+                else
+                {
+                    // 手动选择：已校验通过并写入 Settings.JavaPath，这里再确认一次能被选出来。
+                    if (!await PickManualJavaAsync(state, shell, resolved.JavaMajor)) return false;
+                    var picked = state.Java.ChooseBest(resolved.JavaMajor, state.Settings.JavaPath);
+                    if (picked is null || picked.Major < resolved.JavaMajor)
+                    {
+                        await shell.ShowMessageAsync("仍没有可用的 Java",
+                            $"没有找到满足 Java {resolved.JavaMajor}+ 的运行时，请重新选择或改为自动安装。");
+                        return false;
+                    }
+                }
+
                 task = shell.ShowTaskProgress("正在准备启动 " + version.DisplayName, cancelable: true,
                     "正在检查游戏文件…");
             }
@@ -129,6 +155,103 @@ public static class LaunchWorkflow
             task.Hide();
             await shell.ShowMessageAsync("启动失败", ex.Message);
             return false;
+        }
+    }
+
+    /// <summary>Java 缺失或版本过低时，在「自动安装」与「手动选择已有 Java」之间让用户决定。</summary>
+    private static async Task<JavaChoice> PromptJavaMissingAsync(MainWindow shell, JavaInfo? current, int required)
+    {
+        var currentText = current is null
+            ? "当前没有检测到任何 Java 运行时"
+            : $"当前检测到 {current.Display}，低于该版本需要的 Java {required}";
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 470 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"{currentText}。\r\n\r\n可以自动下载 Azul Zulu JRE（进度显示在右下角任务卡片，不会阻塞启动器）；" +
+                   "也可以在启动器外手动安装 Java，再用下面的按钮选回它的 java.exe。",
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21
+        });
+
+        var link = new HyperlinkButton
+        {
+            Content = "打开 Adoptium 下载页（手动安装）",
+            Padding = new Thickness(0)
+        };
+        link.Click += (_, _) => OpenUrl("https://adoptium.net/temurin/releases/?os=windows&arch=x64&package=jre");
+        panel.Children.Add(link);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = shell.XamlRoot,
+            Title = $"未检测到 Java {required}",
+            Content = panel,
+            PrimaryButtonText = $"自动安装 Java {required}",
+            SecondaryButtonText = "手动选择已安装的 Java…",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await dialog.ShowAsync();
+        return result switch
+        {
+            ContentDialogResult.Primary => JavaChoice.AutoInstall,
+            ContentDialogResult.Secondary => JavaChoice.Manual,
+            _ => JavaChoice.Cancel
+        };
+    }
+
+    /// <summary>选择本机已有的 java.exe / javaw.exe，校验版本后写入设置并重新扫描。</summary>
+    private static async Task<bool> PickManualJavaAsync(AppState state, MainWindow shell, int required)
+    {
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
+        picker.FileTypeFilter.Add(".exe");
+        try
+        {
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(shell));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("打开 Java 选择器失败", ex);
+            await shell.ShowMessageAsync("无法打开文件选择器", ex.Message);
+            return false;
+        }
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return false;
+
+        var info = await JavaService.ProbeAsync(file.Path);
+        if (info is null)
+        {
+            await shell.ShowMessageAsync("不是有效的 Java",
+                "无法从该文件读取 Java 版本信息，请选择 java.exe 或 javaw.exe。\r\n\r\n" + file.Path);
+            return false;
+        }
+
+        if (info.Major < required)
+        {
+            await shell.ShowMessageAsync("Java 版本过低",
+                $"该 Java 是 {info.Display}，低于此版本需要的 Java {required} 或更高版本。");
+            return false;
+        }
+
+        state.Settings.JavaPath = JavaService.NormalizeJavaPath(file.Path);
+        state.Config.Save();
+        await state.ScanJavaAsync();
+        shell.Toast("已选用手动指定的 Java", info.Display, ToastKind.Success);
+        return true;
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("打开链接失败", ex);
         }
     }
 

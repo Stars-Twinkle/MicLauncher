@@ -99,10 +99,25 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private async void JavaPath_LostFocus(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        var value = JavaPathBox.Text.Trim().Trim('"');
-        if (value == _state.Settings.JavaPath) return;
-        _state.Settings.JavaPath = value;
+        var raw = JavaPathBox.Text.Trim().Trim('"');
+        var normalized = string.IsNullOrWhiteSpace(raw) ? "" : JavaService.NormalizeJavaPath(raw);
+        if (normalized == _state.Settings.JavaPath) return;
+
+        _state.Settings.JavaPath = normalized;
+        JavaPathBox.Text = normalized;
         Save("Java 路径已更新，正在重新检测…");
+
+        // 手动指定的路径先单独校验：能识别就报出真实版本，否则直接指出问题，
+        // 避免用户只看到一句"未检测到可用 Java"却不知道哪里填错了。
+        if (!string.IsNullOrWhiteSpace(normalized))
+        {
+            var probed = await JavaService.ProbeAsync(normalized);
+            if (probed is null)
+                _shell.Toast("无法识别该 Java", "请指向 java.exe / javaw.exe，或 Java 安装目录。", ToastKind.Error);
+            else
+                _shell.Toast("已识别 Java", probed.Display, ToastKind.Success);
+        }
+
         await _state.ScanJavaAsync();
         UpdateJavaDescription();
         SaveStatus.Text = _state.CurrentJava is null ? "未检测到可用 Java" : "Java 运行时已更新";
