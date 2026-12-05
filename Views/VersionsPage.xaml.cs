@@ -51,6 +51,15 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         SummaryText.Text = versions.Count == 0
             ? "尚未安装游戏版本，前往下载页开始。"
             : $"共 {versions.Count} 个版本，游戏目录：{_state.Settings.GameDirectory}";
+
+        // 让"装好的版本不见了"有个明确原因，而不是只在日志里。
+        var skipped = _state.Versions.SkippedVersions;
+        if (skipped.Count > 0)
+        {
+            var names = string.Join("、", skipped.Take(3));
+            if (skipped.Count > 3) names += " 等";
+            SummaryText.Text += $"；另有 {skipped.Count} 个版本因不完整被隐藏：{names}（重新安装该版本可修复）";
+        }
         EmptyPanel.Visibility = versions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         VersionList.Visibility = versions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 

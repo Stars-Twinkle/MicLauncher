@@ -177,6 +177,15 @@ public sealed class VersionService
         return detail;
     }
 
+    /// <summary>
+    /// 原版底座是否**真正**装好：json 与客户端 jar 都在。
+    /// 只看 json 会把"下载中途取消留下的半成品"误判为已安装，
+    /// 连带让继承它的加载器 / 整合包版本因为找不到 jar 而从版本列表里消失。
+    /// </summary>
+    private static bool HasVanillaBase(string vanillaDir, string gameVersion)
+        => File.Exists(Path.Combine(vanillaDir, gameVersion + ".json"))
+           && File.Exists(Path.Combine(vanillaDir, gameVersion + ".jar"));
+
     public async Task InstallVanillaAsync(VersionSummary summary, IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default)
     {
@@ -315,7 +324,9 @@ public sealed class VersionService
 
         var summary = await FindSummaryAsync(gameVersion, ct).ConfigureAwait(false);
         var vanillaDir = Path.Combine(VersionsDirectory, gameVersion);
-        if (!File.Exists(Path.Combine(vanillaDir, gameVersion + ".json")))
+        // 不能只看 json 在不在：下载中途取消会留下"只有 json、没有 jar"的半成品，
+        // 之后继承它的加载器与整合包版本都会因为找不到客户端 jar 而从列表里消失。
+        if (!HasVanillaBase(vanillaDir, gameVersion))
         {
             await InstallVanillaAsync(summary, new Progress<InstallProgress>(p =>
             {
@@ -612,7 +623,7 @@ public sealed class VersionService
         reporter.Report("准备 Quilt", "正在获取加载器档案…", 0.01, 0, 0);
         var summary = await FindSummaryAsync(gameVersion, ct).ConfigureAwait(false);
         var vanillaDir = Path.Combine(VersionsDirectory, gameVersion);
-        if (!File.Exists(Path.Combine(vanillaDir, gameVersion + ".json")))
+        if (!HasVanillaBase(vanillaDir, gameVersion))
             await InstallVanillaAsync(summary, new Progress<InstallProgress>(p =>
                 reporter.Report("安装原版 " + gameVersion, p.Detail, p.Fraction * 0.78, p.BytesDone, p.BytesTotal)),
                 ct).ConfigureAwait(false);
@@ -1277,9 +1288,21 @@ public sealed class VersionService
             CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
     }
 
+    private readonly List<string> _skipped = new();
+
+    /// <summary>
+    /// 最近一次扫描中因为不完整而被跳过的版本（"id（原因）"）。
+    /// 界面用它提示"为什么我装好的版本不见了"，而不是让用户去翻日志。
+    /// </summary>
+    public IReadOnlyList<string> SkippedVersions
+    {
+        get { lock (_skipped) return _skipped.ToList(); }
+    }
+
     public async Task<List<InstalledVersion>> ScanInstalledAsync(CancellationToken ct = default)
     {
         var result = new List<InstalledVersion>();
+        lock (_skipped) _skipped.Clear();
         if (!Directory.Exists(VersionsDirectory)) return result;
         foreach (var dir in Directory.GetDirectories(VersionsDirectory))
         {
@@ -1291,6 +1314,7 @@ public sealed class VersionService
             if (File.Exists(installingMarker) && !File.Exists(completeMarker))
             {
                 Log.Info($"跳过未完成的版本：{folder}");
+                lock (_skipped) _skipped.Add($"{folder}（安装未完成）");
                 continue;
             }
             var jsonPath = Path.Combine(dir, folder + ".json");
@@ -1338,7 +1362,13 @@ public sealed class VersionService
                 var jarPath = FindVersionJar(folder);
                 if (jarPath is null)
                 {
-                    Log.Info($"跳过缺少客户端 JAR 的版本：{folder}");
+                    // 区分两种常见原因，提示才有用：父版本被删，还是自身文件没下全。
+                    var reason = !string.IsNullOrWhiteSpace(inherits) &&
+                                 !Directory.Exists(Path.Combine(VersionsDirectory, inherits))
+                        ? $"依赖的父版本 {inherits} 不存在"
+                        : "缺少客户端 JAR";
+                    Log.Info($"跳过缺少客户端 JAR 的版本：{folder}（{reason}）");
+                    lock (_skipped) _skipped.Add($"{folder}（{reason}）");
                     continue;
                 }
 
