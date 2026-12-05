@@ -982,8 +982,12 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         catch (Exception ex)
         {
             Log.Error("下载社区内容失败", ex);
-            task.Hide();
-            await _shell.ShowMessageAsync("下载失败", ex.Message);
+            task.Fail($"下载失败：{ex.Message}", () =>
+            {
+                CommunityDownload_Click(this, new RoutedEventArgs());
+                return Task.CompletedTask;
+            });
+            _shell.Toast("下载失败", "已下载的部分会保留，可在「任务列表」里点继续。", ToastKind.Error);
         }
         finally
         {
@@ -1120,8 +1124,13 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         catch (Exception ex)
         {
             Log.Error("安装游戏失败", ex);
-            task.Hide();
-            await _shell.ShowMessageAsync("安装失败", ex.Message);
+            // 不再弹模态框：失败原因留在任务列表，已下载的文件保留，可直接点「继续」重试。
+            task.Fail($"安装失败：{ex.Message}", () =>
+            {
+                Install_Click(this, new RoutedEventArgs());
+                return Task.CompletedTask;
+            });
+            _shell.Toast("安装失败", "已下载的文件会保留，可在「任务列表」里点继续。", ToastKind.Error);
         }
         finally
         {

@@ -562,6 +562,12 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         var file = await picker.PickSingleFileAsync();
         if (file is null) return;
 
+        await ImportModpackAsync(file.Path);
+    }
+
+    /// <summary>导入整合包。失败时把原因留在任务列表，已下载的文件保留，可点「继续」重试。</summary>
+    private async Task ImportModpackAsync(string packPath)
+    {
         var task = _shell.ShowTaskProgress("正在导入整合包", cancelable: true, "正在解析整合包…");
         var progress = new Progress<InstallProgress>(p =>
         {
@@ -571,7 +577,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         });
         try
         {
-            var installed = await _state.Versions.ImportModpackAsync(file.Path, progress, task.Token);
+            var installed = await _state.Versions.ImportModpackAsync(packPath, progress, task.Token);
             _state.Settings.SelectedVersionId = installed.Id;
             await _state.RefreshVersionsAsync();
             _selectedId = installed.Id;
@@ -592,8 +598,8 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         catch (Exception ex)
         {
             Log.Error("导入整合包失败", ex);
-            task.Hide();
-            await _shell.ShowMessageAsync("导入整合包失败", ex.Message);
+            task.Fail($"导入失败：{ex.Message}", () => ImportModpackAsync(packPath));
+            _shell.Toast("导入失败", "已下载的文件会保留，可在「任务列表」里点继续。", ToastKind.Error);
         }
     }
 }

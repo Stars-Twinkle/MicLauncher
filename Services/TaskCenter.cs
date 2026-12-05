@@ -14,10 +14,13 @@ public sealed class TaskItem : INotifyPropertyChanged
 {
     private string _status = "";
     private string _detail = "";
+    private string _errorMessage = "";
     private double _progress;
     private bool _isIndeterminate;
     private bool _isRunning = true;
     private bool _isFinished;
+    private bool _isFailed;
+    private Func<Task>? _retry;
 
     internal TaskItem(string id, string title, bool cancelable, CancellationTokenSource cancellation)
     {
@@ -69,11 +72,33 @@ public sealed class TaskItem : INotifyPropertyChanged
         internal set => Set(ref _isFinished, value);
     }
 
+    public bool IsFailed
+    {
+        get => _isFailed;
+        internal set => Set(ref _isFailed, value);
+    }
+
+    /// <summary>失败原因，显示在任务列表里。</summary>
+    public string ErrorMessage
+    {
+        get => _errorMessage;
+        internal set => Set(ref _errorMessage, value);
+    }
+
+    /// <summary>失败后的「继续」动作；为 null 表示该任务不可续。</summary>
+    internal Func<Task>? Retry
+    {
+        get => _retry;
+        set => Set(ref _retry, value);
+    }
+
     // 直接暴露 Visibility，避免为一个布尔到可见性的转换引入 Converter。
     public Visibility CancelVisibility => IsRunning && CanCancel ? Visibility.Visible : Visibility.Collapsed;
     public Visibility CloseVisibility => IsFinished ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ProgressVisibility => IsIndeterminate ? Visibility.Collapsed : Visibility.Visible;
     public Visibility SpinnerVisibility => IsIndeterminate && IsRunning ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ErrorVisibility => IsFailed ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility RetryVisibility => IsFailed && Retry is not null ? Visibility.Visible : Visibility.Collapsed;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -86,6 +111,8 @@ public sealed class TaskItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CloseVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ProgressVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SpinnerVisibility)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ErrorVisibility)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RetryVisibility)));
     }
 }
 
@@ -131,7 +158,27 @@ public sealed class TaskCenter
                 Complete(item, status, detail);
                 Changed?.Invoke(this, EventArgs.Empty);
             }),
-            () => OnUi(() => RemoveItem(item)));
+            () => OnUi(() => RemoveItem(item)),
+            (message, retry) => OnUi(() =>
+            {
+                Fail(item, message, retry);
+                Changed?.Invoke(this, EventArgs.Empty);
+            }));
+    }
+
+    /// <summary>重跑失败任务的续传动作；旧项从列表移除，新任务重新出现在顶部。</summary>
+    public void Retry(TaskItem item)
+    {
+        var work = item.Retry;
+        if (work is null) return;
+        RemoveItem(item);
+        _ = RunRetryAsync(work);
+    }
+
+    private static async Task RunRetryAsync(Func<Task> work)
+    {
+        try { await work().ConfigureAwait(false); }
+        catch (Exception ex) { Log.Warn("重试任务失败", ex); }
     }
 
     public void Cancel(TaskItem item)
@@ -186,6 +233,17 @@ public sealed class TaskCenter
         item.Progress = 100;
         item.Status = status;
         if (!string.IsNullOrWhiteSpace(detail)) item.Detail = detail;
+    }
+
+    private static void Fail(TaskItem item, string message, Func<Task>? retry)
+    {
+        item.IsRunning = false;
+        item.IsFinished = true;
+        item.IsFailed = true;
+        item.IsIndeterminate = false;
+        item.ErrorMessage = message;
+        item.Retry = retry;
+        item.Status = "已失败";
     }
 
     private void OnUi(Action action)

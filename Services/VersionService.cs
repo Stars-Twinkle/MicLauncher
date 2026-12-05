@@ -1527,7 +1527,7 @@ public sealed class VersionService
                         {
                             var value = Interlocked.Add(ref done, n);
                             reporter.ReportStage(stage, tasks.Count, Volatile.Read(ref counter), value, total, from, to);
-                        }, ct).ConfigureAwait(false);
+                        }, ct, task.Size).ConfigureAwait(false);
                         if (verifyHash && task.Size > 0)
                         {
                             var fi = new FileInfo(task.Path);

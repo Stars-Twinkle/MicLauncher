@@ -70,8 +70,9 @@ public static class LaunchWorkflow
         }
         catch (Exception ex)
         {
-            task.Hide();
-            await shell.ShowMessageAsync("无法检查 Java 运行时", ex.Message);
+            Log.Error("启动前检查 Java 失败", ex);
+            task.Fail($"无法检查 Java 运行时：{ex.Message}", () => RunAsync(state, shell, version));
+            shell.Toast("启动失败", "可在「任务列表」里点继续重试。", ToastKind.Error);
             return false;
         }
         if (task.Token.IsCancellationRequested)
@@ -107,8 +108,8 @@ public static class LaunchWorkflow
         catch (Exception ex)
         {
             Log.Error("启动前补全游戏文件失败", ex);
-            task.Hide();
-            await shell.ShowMessageAsync("游戏文件不完整", ex.Message);
+            task.Fail($"游戏文件不完整：{ex.Message}", () => RunAsync(state, shell, version));
+            shell.Toast("启动失败", "已下载的文件会保留，可在「任务列表」里点继续。", ToastKind.Error);
             return false;
         }
 
@@ -152,8 +153,8 @@ public static class LaunchWorkflow
         catch (Exception ex)
         {
             Log.Error("启动游戏失败", ex);
-            task.Hide();
-            await shell.ShowMessageAsync("启动失败", ex.Message);
+            task.Fail($"启动失败：{ex.Message}", () => RunAsync(state, shell, version));
+            shell.Toast("启动失败", "可在「任务列表」里点继续重试。", ToastKind.Error);
             return false;
         }
     }
