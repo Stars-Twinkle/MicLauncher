@@ -132,6 +132,9 @@ public sealed class TaskCenter
     /// <summary>列表内容变化（新增 / 移除 / 完成）时触发，用于控制列表区域的显示与计数。</summary>
     public event EventHandler? Changed;
 
+    /// <summary>有新任务开始（用于自动切换到「任务列表」页）。</summary>
+    public event EventHandler? TaskStarted;
+
     public int RunningCount => Items.Count(x => x.IsRunning);
 
     public TaskProgressHandle Start(string title, bool cancelable, string initialStatus)
@@ -148,6 +151,7 @@ public sealed class TaskCenter
         {
             Items.Insert(0, item);
             Changed?.Invoke(this, EventArgs.Empty);
+            TaskStarted?.Invoke(this, EventArgs.Empty);
         });
 
         return new TaskProgressHandle(

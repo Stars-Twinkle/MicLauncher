@@ -44,6 +44,20 @@ public sealed partial class MainWindow : Window, IDialogService
         RootGrid.Loaded += MainWindow_Loaded;
         _state.PropertyChanged += State_PropertyChanged;
         _state.AccountsChanged += (_, _) => UpdatePaneAccount();
+        // 有新任务（下载 / 安装 / 启动）开始时自动切到「任务列表」，让进度立即可见。
+        _state.Tasks.TaskStarted += OnTaskStarted;
+    }
+
+    private async void OnTaskStarted(object? sender, EventArgs e)
+    {
+        try
+        {
+            await NavigateToAsync("downloads");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("自动切换到任务列表失败", ex);
+        }
     }
 
     public XamlRoot XamlRoot => RootGrid.XamlRoot;

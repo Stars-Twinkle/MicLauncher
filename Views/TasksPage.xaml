@@ -24,6 +24,12 @@
         <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="10">
             <Grid>
                 <ListView x:Name="TaskList" SelectionMode="None" IsItemClickEnabled="False">
+                    <ListView.ItemContainerTransitions>
+                        <TransitionCollection>
+                            <AddDeleteThemeTransition/>
+                            <RepositionThemeTransition/>
+                        </TransitionCollection>
+                    </ListView.ItemContainerTransitions>
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
