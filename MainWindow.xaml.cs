@@ -23,6 +23,8 @@ public sealed partial class MainWindow : Window, IDialogService
     private bool _navigating;
     private Account? _watchedAccount;
     private string _currentKey = "";
+    private string? _pendingNavigation;
+    private bool _syncingSelection;
 
     public MainWindow()
     {
@@ -168,7 +170,16 @@ public sealed partial class MainWindow : Window, IDialogService
         PaneAvatar.ProfilePicture = account?.Avatar;
     }
 
-    public Task NavigateToAsync(string key) => NavigateAsync(key);
+    public Task NavigateToAsync(string key)
+    {
+        // 外部跳转（例如启动流程要求先登录账户）也遵守"导航中排队"的规则。
+        if (_navigating)
+        {
+            _pendingNavigation = key;
+            return Task.CompletedTask;
+        }
+        return NavigateAsync(key);
+    }
 
     private async Task NavigateAsync(string key)
     {
@@ -195,7 +206,9 @@ public sealed partial class MainWindow : Window, IDialogService
                 _pages[key] = page;
             }
 
-            ContentFrame.Content = page;
+            // 先把页面换上去，再做可能耗时较久的刷新。
+            // 反过来的话，导航高亮已经移走、内容却还停在上一个页面——用户看到的就是“点了没反应”。
+            if (!ReferenceEquals(ContentFrame.Content, page)) ContentFrame.Content = page;
             _currentKey = key;
             SyncNavSelection(key);
             if (page is IRefreshablePage refreshable)
@@ -212,26 +225,52 @@ public sealed partial class MainWindow : Window, IDialogService
         {
             _navigating = false;
         }
+
+        // 刷新期间用户又点了别的导航项：等当前导航收尾后，再补上最后一次请求。
+        var pending = _pendingNavigation;
+        _pendingNavigation = null;
+        if (!string.IsNullOrEmpty(pending) && pending != _currentKey)
+            await NavigateAsync(pending);
     }
 
     private void SyncNavSelection(string key)
     {
         if (NavView.SelectedItem is NavigationViewItem current && current.Tag as string == key) return;
-        foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>())
+        // 回写选中项会再次触发 SelectionChanged，这里标记一下，避免把它误当成用户点击
+        // 而覆盖掉用户刚点的目标。
+        _syncingSelection = true;
+        try
         {
-            if (item.Tag as string == key)
+            foreach (var item in NavView.MenuItems.OfType<NavigationViewItem>())
             {
-                NavView.SelectedItem = item;
-                return;
+                if (item.Tag as string == key)
+                {
+                    NavView.SelectedItem = item;
+                    return;
+                }
             }
+        }
+        finally
+        {
+            _syncingSelection = false;
         }
     }
 
     private async void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (!_ready || _navigating) return;
-        if (args.SelectedItemContainer is NavigationViewItem item && item.Tag is string key)
-            await NavigateAsync(key);
+        if (!_ready) return;
+        if (args.SelectedItemContainer is not NavigationViewItem item || item.Tag is not string key) return;
+        if (_syncingSelection || key == _currentKey) return;
+
+        // 导航进行中时不要丢弃这次点击（否则高亮停在新项、内容留在上一页），
+        // 记下来，等当前导航结束后切过去。
+        if (_navigating)
+        {
+            _pendingNavigation = key;
+            return;
+        }
+
+        await NavigateAsync(key);
     }
 
     private async void AccountCard_Click(object sender, RoutedEventArgs e)
