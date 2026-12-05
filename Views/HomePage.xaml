@@ -173,7 +173,7 @@
                         </Grid>
                         <TextBlock x:Name="QuickJavaName" Grid.Row="1" Text="未检测到" FontSize="14"
                                    FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="QuickJavaSub" Grid.Row="2" Text="前往设置指定 Java 路径" FontSize="11"
+                        <TextBlock x:Name="QuickJavaSub" Grid.Row="2" Text="点击前往设置下载或指定 Java" FontSize="11"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis"/>
                     </Grid>
                 </Button>

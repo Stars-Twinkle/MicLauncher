@@ -44,7 +44,7 @@ public static class LaunchWorkflow
 
                 if (choice == JavaChoice.AutoInstall)
                 {
-                    if (!await InstallJavaAsync(state, shell, resolved.JavaMajor)) return false;
+                    if (!await InstallJavaWithTaskAsync(state, shell, resolved.JavaMajor)) return false;
                 }
                 else
                 {
@@ -255,7 +255,11 @@ public static class LaunchWorkflow
         }
     }
 
-    private static async Task<bool> InstallJavaAsync(AppState state, MainWindow shell, int major)
+    /// <summary>
+    /// 下载并安装指定大版本的 Java（Azul Zulu JRE），进度进入「下载列表」页。
+    /// 启动前的自动安装与设置页的手动下载都走这里。
+    /// </summary>
+    public static async Task<bool> InstallJavaWithTaskAsync(AppState state, MainWindow shell, int major)
     {
         var task = shell.ShowTaskProgress($"正在安装 Java {major}", cancelable: true, "正在准备下载…");
         var reporter = new Progress<JavaInstallProgress>(p =>

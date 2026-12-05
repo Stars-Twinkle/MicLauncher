@@ -39,6 +39,8 @@
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="Java 运行时" Style="{StaticResource SettingTitleStyle}"/>
                             <TextBlock x:Name="JavaDesc" Text="正在检测本机 Java…" Style="{StaticResource SettingDescriptionStyle}"/>
+                            <HyperlinkButton Content="下载 Java 运行时…" FontSize="10.5" Padding="0" Margin="0,2,0,0"
+                                             Click="DownloadJava_Click"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <TextBox x:Name="JavaPathBox" Width="240" FontSize="11.5" LostFocus="JavaPath_LostFocus"/>

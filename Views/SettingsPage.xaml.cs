@@ -96,6 +96,44 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         }
     }
 
+    /// <summary>手动触发 Java 下载（设置页入口），进度显示在「下载列表」页。</summary>
+    private async void DownloadJava_Click(object sender, RoutedEventArgs e)
+    {
+        var majors = new[] { 8, 11, 17, 21 };
+        var picker = new ComboBox
+        {
+            MinWidth = 170,
+            ItemsSource = majors.Select(x => $"Java {x}").ToList(),
+            SelectedIndex = majors.Length - 1
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "将从 Azul 下载 Zulu JRE 并安装到启动器的数据目录，下载进度显示在「下载列表」页。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(picker);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "下载 Java 运行时",
+            Content = panel,
+            PrimaryButtonText = "开始下载",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var index = Math.Clamp(picker.SelectedIndex, 0, majors.Length - 1);
+        var installed = await LaunchWorkflow.InstallJavaWithTaskAsync(_state, _shell, majors[index]);
+        if (!installed) return;
+
+        UpdateJavaDescription();
+        SaveStatus.Text = "Java 运行时已更新";
+    }
+
     private async void JavaPath_LostFocus(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
