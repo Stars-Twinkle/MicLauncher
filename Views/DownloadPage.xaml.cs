@@ -33,6 +33,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private bool _filtering;
     private bool _installing;
     private CancellationTokenSource? _detailCts;
+    private CancellationTokenSource? _loaderCts;
     private string _loaderKind = "vanilla";
     private List<LoaderVersionInfo> _loaderOptions = new();
     private LoaderVersionInfo? _selectedLoader;
@@ -218,6 +219,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         InstallButton.Content = "正在读取…";
         _detail = null;
 
+        var failed = false;
         try
         {
             var detail = await _state.Versions.GetVersionDetailAsync(summary, cts.Token);
@@ -236,12 +238,19 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         }
         catch (Exception ex)
         {
+            failed = true;
             if (cts.IsCancellationRequested) return;
             Log.Warn("读取版本详情失败", ex);
             DetailNote.Text = "无法读取版本详情：" + ex.Message;
             DetailSize.Text = "—";
             InstallButton.IsEnabled = false;
             InstallButton.Content = "无法安装";
+        }
+        finally
+        {
+            // 兜底：本次请求仍是当前请求、且没有进入错误态时，保证按钮不会停在"正在读取…"。
+            if (!failed && ReferenceEquals(cts, _detailCts) && !cts.IsCancellationRequested)
+                UpdateInstallButton();
         }
     }
 
@@ -377,9 +386,12 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     {
         if (!_loaded || _selected is null) return;
         _loaderKind = (LoaderKindCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "vanilla";
-        _detailCts?.Cancel();
-        _detailCts = new CancellationTokenSource();
-        await RefreshLoaderOptionsAsync(_selected.Id, _detailCts.Token);
+        // 只取消上一次的加载器列表请求。不能取消正在进行的版本详情请求，
+        // 否则详情永远加载不出来，"安装"按钮会一直停在"正在读取…"。
+        _loaderCts?.Cancel();
+        _loaderCts?.Dispose();
+        _loaderCts = new CancellationTokenSource();
+        await RefreshLoaderOptionsAsync(_selected.Id, _loaderCts.Token);
         UpdateSuggestedVersionName();
         UpdateInstallButton();
     }
@@ -423,6 +435,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private async void DownloadModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         var community = sender.SelectedItem == sender.Items[1];
+        // 切换模式时无条件收起项目详情页，否则它会一直盖住目标页面。
+        CommunityDetailView.Visibility = Visibility.Collapsed;
         VanillaContent.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
         CommunityView.Visibility = community ? Visibility.Visible : Visibility.Collapsed;
         SearchBox.Visibility = community ? Visibility.Collapsed : Visibility.Visible;
@@ -993,16 +1007,21 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             _shell.Toast("尚未选择加载器版本", "请先选择要安装的加载器版本。", ToastKind.Info);
             return;
         }
+        // 重入守卫必须在第一个 await 之前占位，否则快速双击"重新安装"会启动两次安装。
+        _installing = true;
         if (_loaderKind == "vanilla" && _state.InstalledVersions.Any(x =>
                 x.Id.Equals(_selected.Id, StringComparison.OrdinalIgnoreCase) && x.Loader == "原版"))
         {
             var again = await _shell.ConfirmAsync("重新安装版本",
                 $"“{_selected.Id}”已经安装。重新安装会校验并补全缺失文件，已存在的文件不会重复下载。",
                 "继续安装");
-            if (!again) return;
+            if (!again)
+            {
+                _installing = false;
+                return;
+            }
         }
 
-        _installing = true;
         InstallButton.Visibility = Visibility.Collapsed;
         var loaderLabel = _loaderKind == "vanilla" ? "" :
             _loaderKind switch

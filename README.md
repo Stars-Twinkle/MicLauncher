@@ -59,13 +59,17 @@
 
 ```powershell
 dotnet restore
-dotnet build -c Debug -p:Platform=x64
+dotnet build MicLauncher.csproj -c Debug -p:Platform=x64
 ```
+
+> 请显式指定 `MicLauncher.csproj`。仓库根目录同时存在 `MicLauncher.sln`，而解决方案只定义了
+> `Debug|Any CPU` / `Release|Any CPU`（映射到项目的 x64）。直接写 `dotnet build -p:Platform=x64`
+> 会优先选中解决方案并报 `MSB4126: 指定的解决方案配置"Debug|x64"无效`。
 
 运行：
 
 ```powershell
-dotnet run -p:Platform=x64
+dotnet run --project MicLauncher.csproj -p:Platform=x64
 ```
 
 或直接启动：
@@ -147,8 +151,10 @@ MicLauncher/
 
 ## 已知限制
 
-- 暂未实现 Forge / NeoForge / Quilt 安装、整合包与模组市场。
+- 加载器支持 Fabric、Quilt、Forge、NeoForge（Forge/NeoForge 走官方 installer）；整合包支持 Modrinth `.mrpack` 与 CurseForge 整合包，社区内容可浏览/下载 Mod、整合包、资源包、光影与数据包。
+- 暂不支持 Prism Launcher / MultiMC 的 `mmc-pack.json` 整合包格式，也不自动安装 Mod 依赖。
 - 资源下载主要按现代 Mojang Asset Index 设计；`pre-1.6` 的虚拟资源映射尚未完整实现，建议使用 1.7.10 及以上版本。
+- 下载完整性目前只按文件大小校验，尚未比对 SHA-1。
 - 正版登录需要账户拥有 Minecraft Java Edition；无法绕过所有权校验。
 - 启动器不包含游戏本体，所有游戏文件均从 Mojang 官方或所选镜像下载。
 

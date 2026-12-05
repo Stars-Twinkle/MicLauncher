@@ -20,7 +20,6 @@ if (Test-Path $zip) { Remove-Item $zip -Force }
 $candidates = @()
 $dotnetCommand = Get-Command dotnet -ErrorAction SilentlyContinue
 if ($dotnetCommand -and $dotnetCommand.Source) { $candidates += $dotnetCommand.Source }
-$candidates += 'D:\dsh-dotnet8\dotnet.exe'
 $candidates += 'C:\Program Files\dotnet\dotnet.exe'
 if ($env:DOTNET_ROOT) { $candidates += (Join-Path $env:DOTNET_ROOT 'dotnet.exe') }
 

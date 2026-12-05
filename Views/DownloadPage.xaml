@@ -419,11 +419,20 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <Border Style="{StaticResource CardStyle}" Padding="16">
+            <Button x:Name="CommunityBackButton" Grid.Row="0" HorizontalAlignment="Left"
+                    Padding="10,4" Click="CommunityBack_Click">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE72B;" FontSize="11"/>
+                    <TextBlock Text="返回项目列表" FontSize="11.5"/>
+                </StackPanel>
+            </Button>
+
+            <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="16">
                 <Grid ColumnSpacing="14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -471,9 +480,9 @@
                 </Grid>
             </Border>
 
-            <StackPanel x:Name="DetailVersionBar" Grid.Row="1" Spacing="4" VerticalAlignment="Center"/>
+            <StackPanel x:Name="DetailVersionBar" Grid.Row="2" Spacing="4" VerticalAlignment="Center"/>
 
-            <Border Grid.Row="2" Style="{StaticResource CardStyle}" Padding="8,4">
+            <Border Grid.Row="3" Style="{StaticResource CardStyle}" Padding="8,4">
                 <Grid>
                     <ListView x:Name="DetailFileList" SelectionMode="Single"
                               ItemsSource="{Binding Source={StaticResource DetailFilesSource}}"
@@ -525,7 +534,7 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Row="3" Style="{StaticResource CardStyle}" Padding="14,10">
+            <Border Grid.Row="4" Style="{StaticResource CardStyle}" Padding="14,10">
                 <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>

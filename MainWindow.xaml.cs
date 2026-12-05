@@ -29,6 +29,8 @@ public sealed partial class MainWindow : Window, IDialogService
     public MainWindow()
     {
         InitializeComponent();
+        TitleBarVersionText.Text = AppInfo.Version;
+        PaneFooterVersionText.Text = $"MicLauncher {AppInfo.Version}";
         RootGrid.RequestedTheme = ElementTheme.Default;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -292,7 +294,24 @@ public sealed partial class MainWindow : Window, IDialogService
             TaskCardTransform.Y = 0;
         }
 
-        var handle = new TaskProgressHandle(_taskCancellation.Token, UpdateTaskProgress, CompleteTask, HideTaskCard);
+        // 每个句柄只在自己仍是当前任务时才允许操作卡片。
+        // 否则被取代的旧任务在取消路径里调用 Hide()/Report() 会把新任务的卡片拆掉，
+        // 并且会 dispose 新任务自己的 CancellationTokenSource。
+        TaskProgressHandle? handle = null;
+        handle = new TaskProgressHandle(
+            _taskCancellation.Token,
+            (status, fraction, detail) =>
+            {
+                if (ReferenceEquals(handle, _activeTask)) UpdateTaskProgress(status, fraction, detail);
+            },
+            (status, detail) =>
+            {
+                if (ReferenceEquals(handle, _activeTask)) CompleteTask(status, detail);
+            },
+            () =>
+            {
+                if (ReferenceEquals(handle, _activeTask)) HideTaskCard();
+            });
         _activeTask = handle;
         return handle;
     }

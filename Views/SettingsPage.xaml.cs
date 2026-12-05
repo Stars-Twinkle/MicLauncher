@@ -17,6 +17,8 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     public SettingsPage()
     {
         InitializeComponent();
+        AboutVersionText.Text = $"MicLauncher {AppInfo.Version}";
+        AboutBuildText.Text = $"BUILD {AppInfo.Version}";
     }
 
     public Task OnShownAsync()
