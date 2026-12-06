@@ -45,7 +45,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/Stars-Twinkle/MicLauncher/releases) 下载最新版的 `MicLauncher-Setup-<版本>-x64.exe`（当前为 `1.0.7`）。
+从 [GitHub Releases](https://github.com/Stars-Twinkle/MicLauncher/releases) 下载最新版的 `MicLauncher-Setup-<版本>-x64.exe`（当前为 `1.0.8`）。
 
 安装程序使用 Inno Setup 制作，安装到 `Program Files\MicLauncher`，启动安装时会请求管理员权限（UAC）。程序本身以普通用户运行，配置与日志写入 `%LOCALAPPDATA%\MicLauncher`。便携版 `MicLauncher-win-x64.zip` 仍然提供，解压即用。
 
