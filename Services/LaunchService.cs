@@ -243,8 +243,8 @@ public sealed class LaunchService
                 : "-",
             ["user_type"] = account.IsMicrosoft ? "msa" : "legacy",
             ["user_properties"] = "{}",
-            ["auth_xuid"] = "",
-            ["clientid"] = "",
+            ["auth_xuid"] = account.Xuid,
+            ["clientid"] = account.ClientId,
             ["version_type"] = version.Type,
             ["natives_directory"] = nativesDir,
             ["classpath"] = classpath,
@@ -303,26 +303,37 @@ public sealed class LaunchService
 
     private List<string> BuildGameArguments(ResolvedVersion version, Dictionary<string, string> replacements)
     {
-        var result = new List<string>();
+        // 先把规则过滤后的原始参数摊平，再统一替换，这样才能处理"空值要连标志一起丢掉"。
+        var raw = new List<string>();
         if (version.GameArguments.Count > 0)
         {
             foreach (var entry in version.GameArguments)
             {
                 if (!RuleEvaluator.IsAllowed(entry.Rules)) continue;
-                foreach (var raw in entry.Values)
-                {
-                    var value = ReplacePlaceholders(raw, replacements);
-                    if (value.Length > 0) result.Add(value);
-                }
+                raw.AddRange(entry.Values);
             }
         }
         else if (!string.IsNullOrWhiteSpace(version.MinecraftArguments))
         {
-            foreach (var raw in SplitArguments(version.MinecraftArguments))
+            raw.AddRange(SplitArguments(version.MinecraftArguments));
+        }
+
+        var result = new List<string>();
+        var lastWasFlag = false;
+        foreach (var item in raw)
+        {
+            var value = ReplacePlaceholders(item, replacements);
+            if (value.Length == 0)
             {
-                var value = ReplacePlaceholders(raw, replacements);
-                if (value.Length > 0) result.Add(value);
+                // 占位符替换为空：它多半是某个 --flag 的值。此时必须把前面的标志也移除，
+                // 否则会留下孤立的 --clientId / --xuid，把后续参数吞成它的值（参数整体错位）。
+                if (lastWasFlag && result.Count > 0) result.RemoveAt(result.Count - 1);
+                lastWasFlag = false;
+                continue;
             }
+
+            result.Add(value);
+            lastWasFlag = value.StartsWith("--", StringComparison.Ordinal);
         }
 
         return result;

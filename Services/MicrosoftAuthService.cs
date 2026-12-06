@@ -24,6 +24,7 @@ public sealed class MicrosoftAuthResult
     public long ExpiresAt { get; set; }
     public string SkinUrl { get; set; } = "";
     public string ClientId { get; set; } = "";
+    public string Xuid { get; set; } = "";
 }
 
 public sealed class AuthenticationExpiredException : Exception
@@ -66,6 +67,9 @@ public sealed class MicrosoftAuthService
     private sealed class XblXui
     {
         [JsonPropertyName("uhs")] public string Uhs { get; set; } = "";
+
+        /// <summary>Xbox 用户 ID。游戏启动参数里的 <c>--xuid</c> 就取这个值。</summary>
+        [JsonPropertyName("xid")] public string Xid { get; set; } = "";
     }
 
     private sealed class MinecraftToken
@@ -231,6 +235,9 @@ public sealed class MicrosoftAuthService
         if (xbl is null || string.IsNullOrWhiteSpace(xbl.Token))
             throw new InvalidOperationException("Xbox Live 用户认证失败。");
 
+        // XBL 响应里的 xid 就是 XUID，1.20.5+ 启动游戏需要它。
+        var xuid = xbl.DisplayClaims?.Xui.FirstOrDefault()?.Xid ?? "";
+
         var xstsJson = JsonSerializer.Serialize(new
         {
             Properties = new
@@ -322,7 +329,8 @@ public sealed class MicrosoftAuthService
             ExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + mcToken.ExpiresIn - 900,
             SkinUrl = profile.Skins.FirstOrDefault(x => x.State.Equals("ACTIVE", StringComparison.OrdinalIgnoreCase))?.Url
                       ?? profile.Skins.FirstOrDefault()?.Url ?? "",
-            ClientId = clientId
+            ClientId = clientId,
+            Xuid = xuid
         };
     }
 

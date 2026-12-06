@@ -18,6 +18,12 @@ public sealed class Account : INotifyPropertyChanged
     public string Name { get; set; } = "";
     public string Uuid { get; set; } = "";
     public string ClientId { get; set; } = "";
+
+    /// <summary>
+    /// Xbox 用户 ID（XUID）。1.20.5+ 的启动参数 <c>--xuid</c> 需要它，
+    /// 缺失时服务端会认为客户端未完成正版身份校验（例如 SkinsRestorer 判定为"盗版启动器"）。
+    /// </summary>
+    public string Xuid { get; set; } = "";
     public long ExpiresAt { get; set; }
     public string SkinUrl { get; set; } = "";
     public string SkinPath { get; set; } = "";

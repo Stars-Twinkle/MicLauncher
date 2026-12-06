@@ -206,6 +206,7 @@ public sealed class AppState : INotifyPropertyChanged
         existing.SkinUrl = result.SkinUrl;
         existing.ExpiresAt = result.ExpiresAt;
         existing.ClientId = result.ClientId;
+        if (!string.IsNullOrWhiteSpace(result.Xuid)) existing.Xuid = result.Xuid;
         existing.ProtectedAccessToken = SecretProtector.Protect(result.AccessToken);
         existing.ProtectedRefreshToken = SecretProtector.Protect(result.RefreshToken);
         existing.LastError = null;
