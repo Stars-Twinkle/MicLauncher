@@ -1172,17 +1172,47 @@ public sealed class VersionService
     ///
     /// 只读写 <c>versions/&lt;id&gt;/</c> 与全局资源目录的**读取**：
     /// 全局 <c>mods/</c> 等目录里的原文件永远不会被修改或删除。
+    ///
+    /// <paramref name="progress"/> 每处理完一个资源回调一次相对路径，供任务列表显示进度。
     /// </summary>
     public async Task<ResourceSyncResult> ApplyVersionResourcesAsync(InstalledVersion version,
-        IReadOnlyCollection<string> selected, CancellationToken ct = default)
+        IReadOnlyCollection<string> selected, IProgress<string>? progress = null, CancellationToken ct = default)
     {
         var versionDir = Path.Combine(VersionsDirectory, version.Id);
         Directory.CreateDirectory(versionDir);
 
         var removed = await RemoveVersionResourcesAsync(versionDir, selected, ct).ConfigureAwait(false);
-        var added = selected.Where(x => CopyVersionResource(versionDir, x)).ToList();
+
+        var added = new List<string>();
+        foreach (var relative in selected)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (CopyVersionResource(versionDir, relative)) added.Add(relative);
+            progress?.Report(relative);
+        }
+
         await WriteResourceManifestAsync(versionDir, selected, ct).ConfigureAwait(false);
         return new ResourceSyncResult(added, removed);
+    }
+
+    /// <summary>
+    /// 删除版本目录内的单个资源（用户在「版本资源」里取消勾选）。
+    /// 路径必须落在版本目录内，绝不触碰全局游戏目录。
+    /// </summary>
+    public bool RemoveVersionFile(string versionDir, string relative)
+    {
+        var path = VersionResourcePaths.ResolveInside(versionDir, relative);
+        if (path is null) return false;
+        try
+        {
+            if (File.Exists(path)) { File.Delete(path); return true; }
+            if (Directory.Exists(path)) { Directory.Delete(path, true); return true; }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"卸载版本内资源失败：{relative}", ex);
+        }
+        return false;
     }
 
     /// <summary>
