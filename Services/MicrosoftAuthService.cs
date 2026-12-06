@@ -263,9 +263,12 @@ public sealed class MicrosoftAuthService
         if (xsts is null || string.IsNullOrWhiteSpace(xsts.Token) || string.IsNullOrWhiteSpace(uhs))
             throw new InvalidOperationException("Xbox 安全令牌验证失败。");
 
-        // XUID（xid）只出现在 **XSTS** 的响应里；XBL 的 user/authenticate 响应只有 uhs。
-        // 之前从 XBL 取，所以 --xuid 一直是空的。
+        // XUID（xid）可能出现在两处：
+        //  1) XSTS 的 DisplayClaims.xui[0].xid（部分 RelyingParty 不返回）
+        //  2) **XSTS Token 本身是 JWT**，其 payload 里带 xid —— 这才是可靠来源。
+        // 之前只从 XBL 的响应取，那里根本没有 xid，所以 --xuid 一直为空。
         var xuid = xstsClaim?.Xid ?? "";
+        if (string.IsNullOrWhiteSpace(xuid)) xuid = ParseXuidFromJwt(xsts.Token) ?? "";
 
         var loginJson = JsonSerializer.Serialize(new
         {
@@ -364,11 +367,15 @@ public sealed class MicrosoftAuthService
         MicrosoftAuthResult result;
         try
         {
-            result = await RefreshAsync(refresh, account.ClientId, ct).ConfigureAwait(false);
+            // 只为补 XUID 的刷新给个短超时，别让一次网络抖动把启动卡住几分钟。
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (!expired) timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            result = await RefreshAsync(refresh, account.ClientId, timeout.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!expired && ex is not OperationCanceledException)
+        catch (Exception ex) when (!expired && !ct.IsCancellationRequested)
         {
-            // 令牌还没过期，只是补 XUID 失败（例如微软侧限流）：不要阻断启动。
+            // 令牌还没过期，只是补 XUID 失败（超时 / 微软侧限流）：不要阻断启动。
+            // 注意必须用 ct.IsCancellationRequested 判断，HttpClient 超时也会抛 OCE。
             Log.Warn("补全 XUID 失败，沿用现有登录令牌", ex);
             return account;
         }
@@ -383,6 +390,35 @@ public sealed class MicrosoftAuthService
         if (!string.IsNullOrWhiteSpace(result.Xuid)) account.Xuid = result.Xuid;
         account.LastError = null;
         return account;
+    }
+
+    /// <summary>
+    /// 从 XSTS 的 JWT Token 里取 <c>xid</c>（XUID）。
+    /// Xbox 的 XSTS token 是标准 JWT：header.payload.signature，payload 是 base64url。
+    /// </summary>
+    private static string? ParseXuidFromJwt(string token)
+    {
+        try
+        {
+            var parts = token.Split('.');
+            if (parts.Length < 2) return null;
+
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            switch (payload.Length % 4)
+            {
+                case 2: payload += "=="; break;
+                case 3: payload += "="; break;
+            }
+
+            using var document = JsonDocument.Parse(Convert.FromBase64String(payload));
+            if (document.RootElement.TryGetProperty("xid", out var xid))
+                return xid.ValueKind == JsonValueKind.String ? xid.GetString() : xid.ToString();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("解析 XSTS Token 中的 XUID 失败", ex);
+        }
+        return null;
     }
 
     private static string ParseOAuthError(string body)

@@ -334,10 +334,13 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         }
 
         // 取消勾选前先看反向依赖：仍要保留的 Mod 是否依赖了即将卸载的项。
+        // Confirm 返回 true 表示"仍有依赖，但用户选择仍要卸载"，所以这里要取反：
+        // 只有用户选择"保留"（返回 false）才放弃。
         var uncheckingMods = removedFromVersion
             .Where(x => x.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
             .ToList();
-        if (uncheckingMods.Count > 0 && await ConfirmRemoveDependenciesAsync(uncheckingMods, kept.ToList(), mods))
+        if (uncheckingMods.Count > 0 &&
+            !await ConfirmRemoveDependenciesAsync(uncheckingMods, kept.ToList(), mods))
             return;
 
         // 勾选没有实际变化时不必建任务。
@@ -376,7 +379,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
             await Task.Run(async () =>
             {
                 var result = await _state.Versions.ApplyVersionResourceChangesAsync(
-                    version, removedFromVersion, chosenGlobal, reporter, ct).ConfigureAwait(false);
+                    version, removedFromVersion, chosenGlobal, kept, reporter, ct).ConfigureAwait(false);
                 removedCount = result.Removed;
                 addedCount = result.Added;
             }, ct).ConfigureAwait(true);
@@ -384,8 +387,10 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
             task.Complete("版本资源已更新",
                 $"卸载 {removedCount} 项，纳入 {addedCount} 项；全局目录中的原文件保持不变。");
             // **成功之后**才落盘：失败或取消时设置保持原样，不会与磁盘上的实际内容不一致。
-            if (chosenGlobal.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
-            else _state.Settings.VersionResources[version.Id] = chosenGlobal;
+            // 写"全部勾选项"（含版本内保留的），否则重开对话框后那些项会失去清单记录。
+            var finalSelection = kept.ToList();
+            if (finalSelection.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
+            else _state.Settings.VersionResources[version.Id] = finalSelection;
             _state.Config.Save();
             ShowDetail(version);
         }

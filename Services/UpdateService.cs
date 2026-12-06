@@ -136,6 +136,11 @@ public sealed class UpdateService
             if (!response.IsSuccessStatusCode) return null;
             size = response.Content.Headers.ContentLength ?? 0;
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // HttpClient 超时：大小未知不影响检查更新，下载时按实际字节显示进度即可。
+            Log.Warn("获取更新包大小超时");
+        }
         catch (OperationCanceledException)
         {
             throw;
@@ -203,23 +208,50 @@ public sealed class UpdateService
             return target;
         }
 
-        var url = Map(asset.Url);
         var total = asset.Size;
         long done = 0;
-        await HttpService.DownloadFileAsync(url, target, n =>
+
+        // 镜像坏了就回官方再试一次（DownloadFileAsync 自带 .part 续传，换源不会重下已完成的字节）。
+        var candidates = new List<string>();
+        if (UseMirror && MirrorPrefix.Length > 0) candidates.Add(MirrorPrefix + asset.Url);
+        candidates.Add(asset.Url);
+
+        Exception? last = null;
+        foreach (var url in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var value = Interlocked.Add(ref done, n);
-            progress?.Report(new InstallProgress
+            try
             {
-                Stage = "下载更新",
-                Detail = total > 0
-                    ? $"{value / 1024d / 1024:0.0} / {total / 1024d / 1024:0.0} MB"
-                    : $"{value / 1024d / 1024:0.0} MB",
-                Fraction = total > 0 ? Math.Min(1, (double)value / total) : 0.5,
-                BytesDone = value,
-                BytesTotal = total
-            });
-        }, ct, total).ConfigureAwait(false);
+                await HttpService.DownloadFileAsync(url, target, n =>
+                {
+                    var value = Interlocked.Add(ref done, n);
+                    progress?.Report(new InstallProgress
+                    {
+                        Stage = "下载更新",
+                        Detail = total > 0
+                            ? $"{value / 1024d / 1024:0.0} / {total / 1024d / 1024:0.0} MB"
+                            : $"{value / 1024d / 1024:0.0} MB",
+                        Fraction = total > 0 ? Math.Min(1, (double)value / total) : 0.5,
+                        BytesDone = value,
+                        BytesTotal = total
+                    });
+                }, ct, total).ConfigureAwait(false);
+
+                last = null;
+                break;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                Log.Warn($"下载更新包失败，换下一个源重试：{url}", ex);
+            }
+        }
+
+        if (last is not null)
+            throw new InvalidOperationException($"下载更新包失败：{last.Message}", last);
 
         return target;
     }

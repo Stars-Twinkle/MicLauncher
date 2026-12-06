@@ -1227,7 +1227,8 @@ public sealed class VersionService
     /// </summary>
     public async Task<ResourceChangeResult> ApplyVersionResourceChangesAsync(InstalledVersion version,
         IReadOnlyCollection<string> remove, IReadOnlyCollection<string> add,
-        IProgress<string>? progress = null, CancellationToken ct = default)
+        IReadOnlyCollection<string> manifest, IProgress<string>? progress = null,
+        CancellationToken ct = default)
     {
         var versionDir = Path.Combine(VersionsDirectory, version.Id);
         Directory.CreateDirectory(versionDir);
@@ -1276,7 +1277,9 @@ public sealed class VersionService
                 progress?.Report(relative);
             }
 
-            await WriteResourceManifestAsync(versionDir, add, ct).ConfigureAwait(false);
+            // 清单要写"这个版本当前拥有的全部资源"（含原本就在版本内的），
+            // 只写本次新增的话，下次启动时旧资源会脱离清单管理。
+            await WriteResourceManifestAsync(versionDir, manifest, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -1448,6 +1451,11 @@ public sealed class VersionService
             }
             await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(selected), Encoding.UTF8, ct)
                 .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消必须往上抛，否则上层会当成成功收尾、把回退用的备份删掉。
+            throw;
         }
         catch (Exception ex)
         {

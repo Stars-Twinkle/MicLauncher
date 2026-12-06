@@ -58,6 +58,8 @@ public sealed partial class MainWindow : Window, IDialogService
     {
         try
         {
+            // 用户自己刚点了导航时不要抢：排队中的导航优先。
+            if (_pendingNavigation is not null) return;
             await NavigateToAsync("downloads");
         }
         catch (Exception ex)
@@ -83,9 +85,13 @@ public sealed partial class MainWindow : Window, IDialogService
         foreach (var item in _state.Tasks.Items.Where(x => x.IsRunning).ToList())
             _state.Tasks.Cancel(item);
 
-        var deadline = DateTime.UtcNow.AddSeconds(6);
+        var deadline = DateTime.UtcNow.AddSeconds(12);
         while (_state.Tasks.RunningCount > 0 && DateTime.UtcNow < deadline)
             await Task.Delay(100);
+
+        // 等太久就别再拦着用户关窗了；记录一下，便于排查残留。
+        if (_state.Tasks.RunningCount > 0)
+            Log.Warn("关闭窗口时仍有任务未结束，已强制退出（备份目录可能保留）。");
 
         _shutdownConfirmed = true;
         Close();

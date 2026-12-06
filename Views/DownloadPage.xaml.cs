@@ -397,8 +397,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
 
     private async void LoaderKindCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_loaded || _selected is null) return;
+        if (!_loaded) return;
+        // 先记录选择：即使还没选中版本，用户选的加载器类型也要保留，
+        // 否则此时切到 Fabric、再选版本，内部仍是 vanilla，最后装成原版。
         _loaderKind = (LoaderKindCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "vanilla";
+        if (_selected is null) return;
         // 只取消上一次的加载器列表请求。不能取消正在进行的版本详情请求，
         // 否则详情永远加载不出来，"安装"按钮会一直停在"正在读取…"。
         _loaderCts?.Cancel();
