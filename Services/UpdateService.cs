@@ -28,6 +28,17 @@ public sealed class UpdateService
 
     private readonly ConfigService _config;
 
+    /// <summary>探测最新 tag 用的客户端：**不跟随重定向**，才能读到 Location。</summary>
+    private static readonly HttpClient NoRedirectClient = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        ConnectTimeout = TimeSpan.FromSeconds(20),
+        AutomaticDecompression = System.Net.DecompressionMethods.None
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(40)
+    };
+
     public UpdateService(ConfigService config) => _config = config;
 
     public string CurrentVersion => AppInfo.Version;
@@ -50,8 +61,89 @@ public sealed class UpdateService
     /// <summary>
     /// 查询最新版本。返回 <c>null</c> 表示已是最新；
     /// 网络失败抛 <see cref="InvalidOperationException"/>（消息可直接展示给用户）。
+    ///
+    /// 优先走「不消耗 API 配额」的路径：<c>releases/latest</c> 会 302 到
+    /// <c>/releases/tag/vX.Y.Z</c>，从中取出标签即可，再按固定命名
+    /// 构造安装包地址。只有在拿不到重定向时才回退 GitHub API
+    /// （未认证请求限额 60 次/小时，很容易被限流）。
     /// </summary>
     public async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
+    {
+        var tag = await ResolveLatestTagAsync(ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(tag))
+        {
+            var version = tag.TrimStart('v', 'V');
+            if (!IsNewer(version)) return null;
+            var info = await BuildInfoFromTagAsync(tag, version, ct).ConfigureAwait(false);
+            if (info is not null) return info;
+        }
+
+        return await CheckViaApiAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>用 releases/latest 的 302 Location 解析最新 tag；不占 API 配额。</summary>
+    private async Task<string?> ResolveLatestTagAsync(CancellationToken ct)
+    {
+        var official = $"https://github.com/{Owner}/{Repo}/releases/latest";
+        var candidates = new List<string> { official };
+        if (UseMirror && MirrorPrefix.Length > 0) candidates.Add(MirrorPrefix + official);
+
+        foreach (var url in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var response = await NoRedirectClient
+                    .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var location = response.Headers.Location;
+                if (location is null) continue;
+                var target = location.IsAbsoluteUri ? location.AbsoluteUri : new Uri(new Uri(url), location).AbsoluteUri;
+                var tag = target.TrimEnd('/').Split('/').LastOrDefault();
+                if (!string.IsNullOrWhiteSpace(tag) && tag.StartsWith('v'))
+                    return tag;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"解析最新版本失败：{url}", ex);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>按发布约定构造安装包地址，并用 HEAD 取大小。</summary>
+    private async Task<UpdateInfo?> BuildInfoFromTagAsync(string tag, string version, CancellationToken ct)
+    {
+        var name = $"MicLauncher-Setup-{version}-x64.exe";
+        var url = $"https://github.com/{Owner}/{Repo}/releases/download/{tag}/{name}";
+
+        long size = 0;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Head, Map(url));
+            using var response = await HttpService.Client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            size = response.Content.Headers.ContentLength ?? 0;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("获取更新包大小失败", ex);
+        }
+
+        var page = $"https://github.com/{Owner}/{Repo}/releases/tag/{tag}";
+        return new UpdateInfo(version, tag, "", page, new[] { new UpdateAsset(name, url, size) });
+    }
+
+    /// <summary>回退路径：GitHub API。可能被未认证配额限流（403）。</summary>
+    private async Task<UpdateInfo?> CheckViaApiAsync(CancellationToken ct)
     {
         var urls = new List<string>();
         if (UseMirror) urls.Add(Map(LatestApi));
@@ -71,6 +163,12 @@ public sealed class UpdateService
             {
                 throw;
             }
+            catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                last = new InvalidOperationException(
+                    "GitHub 接口触发限流（未登录请求每小时 60 次）。请稍后再试，或把更新源切换成镜像。", ex);
+                Log.Warn($"检查更新被限流：{url}", ex);
+            }
             catch (Exception ex)
             {
                 last = ex;
@@ -80,7 +178,7 @@ public sealed class UpdateService
 
         throw new InvalidOperationException(
             "无法连接到更新服务器。" + (UseMirror ? "镜像不可用时可切换到 GitHub 官方源。" : "可在设置里切换到镜像源后重试。") +
-            (last is null ? "" : $"\n{last.Message}"));
+            (last is null ? "" : $"\n{last.Message}"), last);
     }
 
     /// <summary>下载安装包到缓存目录；已存在且大小一致时直接复用。</summary>
