@@ -263,12 +263,13 @@ public sealed class MicrosoftAuthService
         if (xsts is null || string.IsNullOrWhiteSpace(xsts.Token) || string.IsNullOrWhiteSpace(uhs))
             throw new InvalidOperationException("Xbox 安全令牌验证失败。");
 
-        // XUID（xid）可能出现在两处：
-        //  1) XSTS 的 DisplayClaims.xui[0].xid（部分 RelyingParty 不返回）
-        //  2) **XSTS Token 本身是 JWT**，其 payload 里带 xid —— 这才是可靠来源。
-        // 之前只从 XBL 的响应取，那里根本没有 xid，所以 --xuid 一直为空。
+        // XUID（xid）**不会**出现在上面这个 RelyingParty 的响应里：
+        //   - rp://api.minecraftservices.com/  → DisplayClaims 只有 uhs，Token 还是 5 段 JWE
+        //   - 必须用 http://xboxlive.com（结尾**不能**带斜杠）单独请求一次，
+        //     它的 DisplayClaims.xui[0] 才带 xid（实测：xid=2535471181275239）。
         var xuid = xstsClaim?.Xid ?? "";
-        if (string.IsNullOrWhiteSpace(xuid)) xuid = ParseXuidFromJwt(xsts.Token) ?? "";
+        if (string.IsNullOrWhiteSpace(xuid))
+            xuid = await FetchXuidAsync(xbl.Token, ct).ConfigureAwait(false);
 
         var loginJson = JsonSerializer.Serialize(new
         {
@@ -393,32 +394,42 @@ public sealed class MicrosoftAuthService
     }
 
     /// <summary>
-    /// 从 XSTS 的 JWT Token 里取 <c>xid</c>（XUID）。
-    /// Xbox 的 XSTS token 是标准 JWT：header.payload.signature，payload 是 base64url。
+    /// 用 Xbox 的 RelyingParty 单独取 XUID（游戏启动参数 <c>--xuid</c> 需要它）。
+    ///
+    /// 实测要点：
+    /// <list type="bullet">
+    /// <item><c>rp://api.minecraftservices.com/</c> 的响应里 DisplayClaims 只有 <c>uhs</c>，
+    /// 且 Token 是 5 段加密 JWE，解不出 claims。</item>
+    /// <item>换成 <c>http://xboxlive.com</c>（末尾**不能**带斜杠）后，
+    /// DisplayClaims.xui[0] 会带 <c>xid</c>。</item>
+    /// </list>
     /// </summary>
-    private static string? ParseXuidFromJwt(string token)
+    private async Task<string> FetchXuidAsync(string xblToken, CancellationToken ct)
     {
         try
         {
-            var parts = token.Split('.');
-            if (parts.Length < 2) return null;
-
-            var payload = parts[1].Replace('-', '+').Replace('_', '/');
-            switch (payload.Length % 4)
+            var json = JsonSerializer.Serialize(new
             {
-                case 2: payload += "=="; break;
-                case 3: payload += "="; break;
-            }
+                Properties = new
+                {
+                    SandboxId = "RETAIL",
+                    UserTokens = new[] { xblToken }
+                },
+                RelyingParty = "http://xboxlive.com",
+                TokenType = "JWT"
+            });
 
-            using var document = JsonDocument.Parse(Convert.FromBase64String(payload));
-            if (document.RootElement.TryGetProperty("xid", out var xid))
-                return xid.ValueKind == JsonValueKind.String ? xid.GetString() : xid.ToString();
+            var body = await HttpService
+                .PostJsonRawAsync("https://xsts.auth.xboxlive.com/xsts/authorize", json, ct)
+                .ConfigureAwait(false);
+            var response = JsonSerializer.Deserialize<XblUserToken>(body, JsonOptions);
+            return response?.DisplayClaims?.Xui.FirstOrDefault()?.Xid ?? "";
         }
         catch (Exception ex)
         {
-            Log.Warn("解析 XSTS Token 中的 XUID 失败", ex);
+            Log.Warn("获取 XUID 失败", ex);
+            return "";
         }
-        return null;
     }
 
     private static string ParseOAuthError(string body)
