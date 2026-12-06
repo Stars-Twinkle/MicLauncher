@@ -166,14 +166,16 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         var panel = new StackPanel { Spacing = 6, MinWidth = 460 };
         panel.Children.Add(new TextBlock
         {
-            Text = "勾选表示把全局游戏目录里的资源纳入这个版本；取消勾选会把该资源从当前版本中卸载。" +
-                   "全局 mods / resourcepacks 等目录里的原文件不会被删除。",
+            Text = "「已在版本内」是这个版本目录里现有的资源，取消勾选会把它从该版本删除；" +
+                   "「全局目录」里的资源勾选后会复制进这个版本。全局 mods / resourcepacks 等目录的原文件始终不会被删除。",
             FontSize = 10.5,
             TextWrapping = TextWrapping.Wrap,
             Foreground = tertiary
         });
 
         var boxes = new List<CheckBox>();
+        // 记录"版本目录内已有"的项：它们默认勾选，取消即从版本内删除。
+        var localTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var categories = new[]
         {
             ("mods", "Mod", "*.jar"),
@@ -186,62 +188,117 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
 
         foreach (var (folder, title, pattern) in categories)
         {
-            var dir = Path.Combine(root, folder);
-            if (!Directory.Exists(dir)) continue;
-            var files = Directory.EnumerateFiles(dir, pattern).OrderBy(Path.GetFileName).ToList();
-            var dirs = Directory.EnumerateDirectories(dir).ToList();
-            if (files.Count == 0 && dirs.Count == 0) continue;
+            var globalDir = Path.Combine(root, folder);
+            var localDir = Path.Combine(versionDir, folder);
+
+            var localFiles = SafeEnumerateFiles(localDir, pattern);
+            var localDirs = SafeEnumerateDirectories(localDir);
+            var localNames = localFiles.Select(Path.GetFileName).OfType<string>()
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var localDirNames = localDirs.Select(Path.GetFileName).OfType<string>()
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            // 已经复制/导入到版本目录的项不再在"全局目录"里重复列出。
+            var globalFiles = SafeEnumerateFiles(globalDir, pattern)
+                .Where(f => !localNames.Contains(Path.GetFileName(f))).ToList();
+            var globalDirs = SafeEnumerateDirectories(globalDir)
+                .Where(d => !localDirNames.Contains(Path.GetFileName(d))).ToList();
+
+            if (localFiles.Count + localDirs.Count + globalFiles.Count + globalDirs.Count == 0) continue;
 
             AddSectionHeader(panel, title);
 
-            foreach (var file in files)
+            if (localFiles.Count + localDirs.Count > 0)
             {
-                var name = Path.GetFileName(file);
-                var relative = folder + "/" + name;
-                var box = new CheckBox
+                AddSubHeader(panel, $"已在版本内（{localFiles.Count + localDirs.Count}）");
+                foreach (var file in localFiles)
                 {
-                    Tag = relative,
-                    IsChecked = selected.Contains(relative)
-                };
-                boxes.Add(box);
+                    var name = Path.GetFileName(file);
+                    var relative = folder + "/" + name;
+                    var box = new CheckBox { Tag = relative, IsChecked = true };
+                    localTags.Add(relative);
+                    boxes.Add(box);
 
-                if (folder == "mods" && mods.TryGetValue(name, out var meta))
-                {
-                    box.Content = BuildModLabel(meta, tertiary);
-                    panel.Children.Add(box);
-
-                    var note = BuildModDependencyNote(meta, mods, dependentsOf, tertiary, critical);
-                    if (note is not null)
+                    if (folder == "mods" && mods.TryGetValue(name, out var meta))
                     {
-                        note.Margin = new Thickness(26, -4, 0, 4);
-                        panel.Children.Add(note);
+                        box.Content = BuildModLabel(meta, tertiary);
+                        panel.Children.Add(box);
+                        var note = BuildModDependencyNote(meta, mods, dependentsOf, tertiary, critical);
+                        if (note is not null)
+                        {
+                            note.Margin = new Thickness(26, -4, 0, 4);
+                            panel.Children.Add(note);
+                        }
+                    }
+                    else
+                    {
+                        box.Content = name;
+                        panel.Children.Add(box);
                     }
                 }
-                else
+
+                foreach (var directory in localDirs)
                 {
-                    box.Content = name;
+                    var relative = folder + "/" + Path.GetFileName(directory);
+                    var box = new CheckBox
+                    {
+                        Content = Path.GetFileName(directory) + "/",
+                        Tag = relative,
+                        IsChecked = true
+                    };
+                    localTags.Add(relative);
+                    boxes.Add(box);
                     panel.Children.Add(box);
                 }
             }
 
-            foreach (var directory in dirs)
+            if (globalFiles.Count + globalDirs.Count > 0)
             {
-                var relative = folder + "/" + Path.GetFileName(directory);
-                var box = new CheckBox
+                AddSubHeader(panel, $"全局目录（{globalFiles.Count + globalDirs.Count}）");
+                foreach (var file in globalFiles)
                 {
-                    Content = Path.GetFileName(directory) + "/",
-                    Tag = relative,
-                    IsChecked = selected.Contains(relative)
-                };
-                boxes.Add(box);
-                panel.Children.Add(box);
+                    var name = Path.GetFileName(file);
+                    var relative = folder + "/" + name;
+                    var box = new CheckBox { Tag = relative, IsChecked = selected.Contains(relative) };
+                    boxes.Add(box);
+
+                    if (folder == "mods" && mods.TryGetValue(name, out var meta))
+                    {
+                        box.Content = BuildModLabel(meta, tertiary);
+                        panel.Children.Add(box);
+                        var note = BuildModDependencyNote(meta, mods, dependentsOf, tertiary, critical);
+                        if (note is not null)
+                        {
+                            note.Margin = new Thickness(26, -4, 0, 4);
+                            panel.Children.Add(note);
+                        }
+                    }
+                    else
+                    {
+                        box.Content = name;
+                        panel.Children.Add(box);
+                    }
+                }
+
+                foreach (var directory in globalDirs)
+                {
+                    var relative = folder + "/" + Path.GetFileName(directory);
+                    var box = new CheckBox
+                    {
+                        Content = Path.GetFileName(directory) + "/",
+                        Tag = relative,
+                        IsChecked = selected.Contains(relative)
+                    };
+                    boxes.Add(box);
+                    panel.Children.Add(box);
+                }
             }
         }
 
         if (boxes.Count == 0)
             panel.Children.Add(new TextBlock
             {
-                Text = "全局资源目录为空。请先把 Mod、资源包、光影或数据包放到游戏目录的对应文件夹。",
+                Text = "这个版本和全局资源目录里都没有可管理的 Mod、资源包、光影或数据包。",
                 TextWrapping = TextWrapping.Wrap
             });
 
@@ -256,24 +313,59 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
 
-        var chosen = boxes.Where(x => x.IsChecked == true).Select(x => (string)x.Tag).Distinct().ToList();
+        // 区分两类：版本内取消勾选（= 从该版本卸载），全局勾选（= 复制进该版本）。
+        var kept = new HashSet<string>(
+            boxes.Where(x => x.IsChecked == true).Select(x => (string)x.Tag),
+            StringComparer.OrdinalIgnoreCase);
+        var chosenGlobal = new List<string>();
+        var removedFromVersion = new List<string>();
+        foreach (var box in boxes)
+        {
+            var relative = (string)box.Tag;
+            var isChecked = box.IsChecked == true;
+            if (localTags.Contains(relative))
+            {
+                if (!isChecked) removedFromVersion.Add(relative);
+            }
+            else if (isChecked)
+            {
+                chosenGlobal.Add(relative);
+            }
+        }
 
         // 取消勾选前先看反向依赖：仍要保留的 Mod 是否依赖了即将卸载的项。
-        var unchecking = boxes
-            .Where(x => x.IsChecked != true)
-            .Select(x => (string)x.Tag)
-            .Where(x => selected.Contains(x) && x.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+        var uncheckingMods = removedFromVersion
+            .Where(x => x.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
             .ToList();
-        if (unchecking.Count > 0 && await ConfirmRemoveDependenciesAsync(unchecking, chosen, mods)) return;
+        if (uncheckingMods.Count > 0 && await ConfirmRemoveDependenciesAsync(uncheckingMods, kept.ToList(), mods))
+            return;
 
-        if (chosen.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
-        else _state.Settings.VersionResources[version.Id] = chosen;
+        // 1) 从版本目录删除被取消的项。只动版本目录，全局原文件不碰。
+        var removedCount = 0;
+        foreach (var relative in removedFromVersion)
+        {
+            var path = VersionResourcePaths.ResolveInside(versionDir, relative);
+            if (path is null) continue;
+            try
+            {
+                if (File.Exists(path)) { File.Delete(path); removedCount++; }
+                else if (Directory.Exists(path)) { Directory.Delete(path, true); removedCount++; }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"卸载版本内资源失败：{relative}", ex);
+            }
+        }
+
+        // 2) 全局勾选项写回清单，并复制进版本目录。
+        if (chosenGlobal.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
+        else _state.Settings.VersionResources[version.Id] = chosenGlobal;
         _state.Config.Save();
 
         ResourceSyncResult sync;
         try
         {
-            sync = await _state.Versions.ApplyVersionResourcesAsync(version, chosen);
+            sync = await _state.Versions.ApplyVersionResourcesAsync(version, chosenGlobal);
         }
         catch (Exception ex)
         {
@@ -285,7 +377,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
 
         ShowDetail(version);
         var parts = new List<string>();
-        if (sync.Removed.Count > 0) parts.Add($"卸载 {sync.Removed.Count} 项");
+        if (removedCount > 0) parts.Add($"从版本内卸载 {removedCount} 项");
         if (sync.Added.Count > 0) parts.Add($"纳入 {sync.Added.Count} 项");
         _shell.Toast(
             parts.Count == 0 ? "版本资源未变化" : "版本资源已更新",
@@ -293,6 +385,45 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
                 ? "勾选状态与之前一致。"
                 : string.Join("，", parts) + "；全局目录中的原文件保持不变。",
             ToastKind.Success);
+    }
+
+    private static List<string> SafeEnumerateFiles(string dir, string pattern)
+    {
+        try
+        {
+            return Directory.Exists(dir)
+                ? Directory.EnumerateFiles(dir, pattern).OrderBy(Path.GetFileName).ToList()
+                : new List<string>();
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
+    private static List<string> SafeEnumerateDirectories(string dir)
+    {
+        try
+        {
+            return Directory.Exists(dir)
+                ? Directory.EnumerateDirectories(dir).OrderBy(Path.GetFileName).ToList()
+                : new List<string>();
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
+    private static void AddSubHeader(Panel panel, string text)
+    {
+        panel.Children.Add(new TextBlock
+        {
+            Text = text,
+            FontSize = 10,
+            Margin = new Thickness(0, 4, 0, 0),
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
+        });
     }
 
     /// <summary>合并「版本目录已有」与「全局目录可纳入」的 Mod 元数据，键为文件名。</summary>
