@@ -235,9 +235,6 @@ public sealed class MicrosoftAuthService
         if (xbl is null || string.IsNullOrWhiteSpace(xbl.Token))
             throw new InvalidOperationException("Xbox Live 用户认证失败。");
 
-        // XBL 响应里的 xid 就是 XUID，1.20.5+ 启动游戏需要它。
-        var xuid = xbl.DisplayClaims?.Xui.FirstOrDefault()?.Xid ?? "";
-
         var xstsJson = JsonSerializer.Serialize(new
         {
             Properties = new
@@ -261,9 +258,14 @@ public sealed class MicrosoftAuthService
         }
 
         var xsts = JsonSerializer.Deserialize<XblUserToken>(xstsBody, JsonOptions);
-        var uhs = xsts?.DisplayClaims?.Xui.FirstOrDefault()?.Uhs;
+        var xstsClaim = xsts?.DisplayClaims?.Xui.FirstOrDefault();
+        var uhs = xstsClaim?.Uhs;
         if (xsts is null || string.IsNullOrWhiteSpace(xsts.Token) || string.IsNullOrWhiteSpace(uhs))
             throw new InvalidOperationException("Xbox 安全令牌验证失败。");
+
+        // XUID（xid）只出现在 **XSTS** 的响应里；XBL 的 user/authenticate 响应只有 uhs。
+        // 之前从 XBL 取，所以 --xuid 一直是空的。
+        var xuid = xstsClaim?.Xid ?? "";
 
         var loginJson = JsonSerializer.Serialize(new
         {
