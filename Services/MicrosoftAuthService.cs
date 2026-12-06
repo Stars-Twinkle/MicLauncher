@@ -340,15 +340,34 @@ public sealed class MicrosoftAuthService
         if (string.IsNullOrWhiteSpace(account.ClientId))
             throw new AuthenticationExpiredException(
                 "此账户缺少 Client ID 记录，请在设置中选择登录配置后重新登录 Microsoft 账户。");
-        if (account.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300
-            && !string.IsNullOrWhiteSpace(account.ProtectedAccessToken))
-            return account;
+
+        var expired = account.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300
+                      || string.IsNullOrWhiteSpace(account.ProtectedAccessToken);
+        // 1.20.5+ 的 --xuid 依赖它。老账户升级后是空的，这里静默补一次，
+        // 省得用户为了拿 XUID 去重新登录（还会撞上微软的登录限流）。
+        var needsXuid = string.IsNullOrWhiteSpace(account.Xuid);
+
+        if (!expired && !needsXuid) return account;
 
         var refresh = SecretProtector.Unprotect(account.ProtectedRefreshToken);
         if (string.IsNullOrWhiteSpace(refresh))
-            throw new AuthenticationExpiredException("Microsoft 登录凭据缺失，请重新登录。");
+        {
+            if (expired) throw new AuthenticationExpiredException("Microsoft 登录凭据缺失，请重新登录。");
+            return account;
+        }
 
-        var result = await RefreshAsync(refresh, account.ClientId, ct).ConfigureAwait(false);
+        MicrosoftAuthResult result;
+        try
+        {
+            result = await RefreshAsync(refresh, account.ClientId, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!expired && ex is not OperationCanceledException)
+        {
+            // 令牌还没过期，只是补 XUID 失败（例如微软侧限流）：不要阻断启动。
+            Log.Warn("补全 XUID 失败，沿用现有登录令牌", ex);
+            return account;
+        }
+
         account.Name = result.Name;
         account.Uuid = result.Uuid;
         account.SkinUrl = result.SkinUrl;
@@ -356,6 +375,7 @@ public sealed class MicrosoftAuthService
         account.ProtectedAccessToken = SecretProtector.Protect(result.AccessToken);
         account.ProtectedRefreshToken = SecretProtector.Protect(result.RefreshToken);
         account.ClientId = result.ClientId;
+        if (!string.IsNullOrWhiteSpace(result.Xuid)) account.Xuid = result.Xuid;
         account.LastError = null;
         return account;
     }
