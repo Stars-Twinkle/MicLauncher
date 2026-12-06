@@ -1,5 +1,5 @@
 #define MyAppName "MicLauncher"
-#define MyAppVersion "1.0.8"
+#define MyAppVersion "1.0.9"
 #define MyAppPublisher "Stars-Twinkle"
 #define MyAppURL "https://github.com/Stars-Twinkle/MicLauncher"
 #define MyAppExeName "MicLauncher.exe"
@@ -24,7 +24,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 OutputDir=Output
-OutputBaseFilename=MicLauncher-Setup-1.0.8-x64
+OutputBaseFilename=MicLauncher-Setup-1.0.9-x64
 SetupIconFile=..\Assets\mic.ico
 UninstallDisplayIcon={app}\Assets\mic.ico
 Compression=lzma2/ultra64
@@ -36,7 +36,7 @@ SetupLogging=yes
 UsePreviousAppDir=yes
 ; 覆盖安装时沿用上次的安装目录，直接跳过目录选择页，减少"更新"时的点击次数。
 DisableDirPage=auto
-VersionInfoVersion=1.0.8.0
+VersionInfoVersion=1.0.9.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=MicLauncher Setup
 VersionInfoProductName={#MyAppName}
