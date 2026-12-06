@@ -244,7 +244,7 @@ public sealed class LaunchService
             ["user_type"] = account.IsMicrosoft ? "msa" : "legacy",
             ["user_properties"] = "{}",
             ["auth_xuid"] = account.Xuid,
-            ["clientid"] = account.ClientId,
+            ["clientid"] = ResolveLaunchClientId(account),
             ["version_type"] = version.Type,
             ["natives_directory"] = nativesDir,
             ["classpath"] = classpath,
@@ -299,6 +299,24 @@ public sealed class LaunchService
         for (var i = 0; i < args.Count; i++)
             args[i] = Environment.ExpandEnvironmentVariables(args[i]);
         return args;
+    }
+
+    /// <summary>
+    /// 传给游戏的 <c>--clientId</c>。
+    ///
+    /// 优先用设置里**当前选中**的 Azure 客户端 ID（设置 → Microsoft 登录），
+    /// 账户上记录的只是上次登录时的值，用户可能在设置里换过。
+    /// 最后才回退到账户里的记录。
+    /// </summary>
+    private string ResolveLaunchClientId(Account account)
+    {
+        var configured = _config.Settings.MsaClientId;
+        if (!string.IsNullOrWhiteSpace(configured)) return configured.Trim();
+
+        var fallback = ClientIdCatalog.DefaultClientId;
+        if (!string.IsNullOrWhiteSpace(fallback)) return fallback;
+
+        return account.ClientId;
     }
 
     private List<string> BuildGameArguments(ResolvedVersion version, Dictionary<string, string> replacements)
