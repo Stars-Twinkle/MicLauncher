@@ -156,8 +156,6 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         var root = _state.Settings.GameDirectory;
         var versionDir = _state.Versions.VersionDirectory(version.Id);
         var selected = new HashSet<string>(SelectedResources(version.Id), StringComparer.OrdinalIgnoreCase);
-        // 操作前的勾选快照：取消时要连同设置一起回退。
-        var previousSelection = SelectedResources(version.Id).ToList();
 
         // Mod 元数据要读 jar，文件多时放后台线程，避免对话框弹出前卡住 UI。
         var mods = await Task.Run(() => ReadModMetadata(root, versionDir));
@@ -352,11 +350,6 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
             return;
         }
 
-        // 先落盘勾选结果，再开任务执行实际的复制 / 删除。
-        if (chosenGlobal.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
-        else _state.Settings.VersionResources[version.Id] = chosenGlobal;
-        _state.Config.Save();
-
         // 保存后把整个应用过程放进任务列表：228 个资源的删除/复制不该阻塞界面。
         var task = _shell.ShowTaskProgress($"正在应用版本资源 · {version.DisplayName}",
             cancelable: true, "正在准备…");
@@ -375,10 +368,13 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
 
         try
         {
+            // Progress 在 UI 线程创建，回调才能正确回到 UI 线程，
+            // 不会出现"完成之后又被迟到的进度覆盖"。
+            var reporter = new Progress<string>(relative =>
+                Report("正在应用版本资源", Path.GetFileName(relative)));
+
             await Task.Run(async () =>
             {
-                var reporter = new Progress<string>(relative =>
-                    Report("正在应用版本资源", Path.GetFileName(relative)));
                 var result = await _state.Versions.ApplyVersionResourceChangesAsync(
                     version, removedFromVersion, chosenGlobal, reporter, ct).ConfigureAwait(false);
                 removedCount = result.Removed;
@@ -387,15 +383,15 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
 
             task.Complete("版本资源已更新",
                 $"卸载 {removedCount} 项，纳入 {addedCount} 项；全局目录中的原文件保持不变。");
+            // **成功之后**才落盘：失败或取消时设置保持原样，不会与磁盘上的实际内容不一致。
+            if (chosenGlobal.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
+            else _state.Settings.VersionResources[version.Id] = chosenGlobal;
+            _state.Config.Save();
             ShowDetail(version);
         }
         catch (OperationCanceledException)
         {
-            // 文件已由服务层回退，这里把勾选设置也恢复成操作前的样子。
-            if (previousSelection.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
-            else _state.Settings.VersionResources[version.Id] = previousSelection;
-            _state.Config.Save();
-
+            // 文件已由服务层回退；设置本来就没改，无需恢复。
             task.Hide();
             _shell.Toast("已取消并回退", "本次对 Mod / 资源的修改已全部恢复到操作前。", ToastKind.Info);
             ShowDetail(version);

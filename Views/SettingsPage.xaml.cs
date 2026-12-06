@@ -12,6 +12,9 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private readonly AppState _state = App.State;
     private readonly MainWindow _shell = App.Shell!;
     private bool _loading;
+    // 重入守卫：更新安装 / Java 下载都别让用户连点两次并发执行。
+    private bool _updateInstalling;
+    private bool _javaInstalling;
     private ClientIdProfile? _currentProfile;
 
     public SettingsPage()
@@ -135,6 +138,9 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
     {
         if (_pendingUpdate is null) return;
+        if (_updateInstalling) return;
+        _updateInstalling = true;
+        InstallUpdateButton.IsEnabled = false;
         var info = _pendingUpdate;
         var task = _shell.ShowTaskProgress($"正在下载更新 {info.Version}", cancelable: true, "正在准备…");
         var progress = new Progress<InstallProgress>(p =>
@@ -174,6 +180,11 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             });
             _shell.Toast("下载更新失败", "可在「任务列表」里点继续。", ToastKind.Error);
         }
+        finally
+        {
+            _updateInstalling = false;
+            InstallUpdateButton.IsEnabled = _pendingUpdate is not null;
+        }
     }
 
     private void GameDir_LostFocus(object sender, RoutedEventArgs e)
@@ -200,8 +211,22 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         }
     }
 
-    /// <summary>手动触发 Java 下载（设置页入口），进度显示在「下载列表」页。</summary>
+    /// <summary>手动触发 Java 下载（设置页入口），进度显示在「任务列表」页。</summary>
     private async void DownloadJava_Click(object sender, RoutedEventArgs e)
+    {
+        if (_javaInstalling) return;
+        _javaInstalling = true;
+        try
+        {
+            await PromptAndInstallJavaAsync();
+        }
+        finally
+        {
+            _javaInstalling = false;
+        }
+    }
+
+    private async Task PromptAndInstallJavaAsync()
     {
         var majors = new[] { 8, 11, 17, 21 };
         var picker = new ComboBox

@@ -1233,8 +1233,9 @@ public sealed class VersionService
         Directory.CreateDirectory(versionDir);
 
         var backupRoot = Path.Combine(versionDir, ".mic-resource-backup", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-        var moved = new List<(string Relative, string Backup)>();
+        var moved = new List<(string Relative, string Backup, bool IsDirectory)>();
         var added = new List<string>();
+        var rollbackComplete = true;
 
         try
         {
@@ -1242,14 +1243,23 @@ public sealed class VersionService
             {
                 ct.ThrowIfCancellationRequested();
                 var path = VersionResourcePaths.ResolveInside(versionDir, relative);
-                if (path is not null && File.Exists(path))
+                if (path is not null)
                 {
                     try
                     {
                         var backup = Path.Combine(backupRoot, relative.Replace('/', Path.DirectorySeparatorChar));
                         Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
-                        File.Move(path, backup);
-                        moved.Add((relative, backup));
+                        // 资源还可能是一整个目录（例如资源包目录），两种都要能备份。
+                        if (File.Exists(path))
+                        {
+                            File.Move(path, backup);
+                            moved.Add((relative, backup, false));
+                        }
+                        else if (Directory.Exists(path))
+                        {
+                            Directory.Move(path, backup);
+                            moved.Add((relative, backup, true));
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -1270,38 +1280,61 @@ public sealed class VersionService
         }
         catch (OperationCanceledException)
         {
-            await RollbackAsync(versionDir, moved, added).ConfigureAwait(false);
+            rollbackComplete = await RollbackAsync(versionDir, moved, added).ConfigureAwait(false);
             throw;
         }
         finally
         {
-            // 成功或回退后都不需要备份了。
-            await TryDeleteDirectoryAsync(backupRoot).ConfigureAwait(false);
-            await TryDeleteDirectoryAsync(Path.GetDirectoryName(backupRoot)!).ConfigureAwait(false);
+            if (rollbackComplete)
+            {
+                await TryDeleteDirectoryAsync(backupRoot).ConfigureAwait(false);
+                await TryDeleteDirectoryAsync(Path.GetDirectoryName(backupRoot)!).ConfigureAwait(false);
+            }
+            else
+            {
+                // 回退没能把所有文件放回去（文件被占用等）：**保留备份**，
+                // 否则这些文件就永久丢了。路径写进日志，用户还能手动找回。
+                Log.Warn($"回退未完全成功，备份已保留：{backupRoot}");
+            }
         }
 
         return new ResourceChangeResult(moved.Count, added.Count);
     }
 
-    private async Task RollbackAsync(string versionDir, List<(string Relative, string Backup)> moved,
-        List<string> added)
+    /// <summary>回退已处理的改动；返回是否**全部**恢复成功。</summary>
+    private async Task<bool> RollbackAsync(string versionDir,
+        List<(string Relative, string Backup, bool IsDirectory)> moved, List<string> added)
     {
         var restored = 0;
         var deleted = 0;
+        var complete = true;
 
-        foreach (var (relative, backup) in moved)
+        foreach (var (relative, backup, isDirectory) in moved)
         {
             try
             {
-                if (!File.Exists(backup)) continue;
                 var target = VersionResourcePaths.ResolveInside(versionDir, relative);
                 if (target is null) continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Move(backup, target, true);
-                restored++;
+
+                if (isDirectory)
+                {
+                    if (!Directory.Exists(backup)) continue;
+                    if (Directory.Exists(target)) Directory.Delete(target, true);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    Directory.Move(backup, target);
+                    restored++;
+                }
+                else
+                {
+                    if (!File.Exists(backup)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Move(backup, target, true);
+                    restored++;
+                }
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log.Warn($"回退资源失败：{relative}", ex);
             }
         }
@@ -1311,8 +1344,9 @@ public sealed class VersionService
             if (RemoveVersionFile(versionDir, relative)) deleted++;
         }
 
-        Log.Info($"资源改动已回退：恢复 {restored} 项，删除本次新增 {deleted} 项。");
+        Log.Info($"资源改动已回退：恢复 {restored} 项，删除本次新增 {deleted} 项，{(complete ? "已完整恢复" : "存在失败项")}。");
         await Task.CompletedTask;
+        return complete;
     }
 
     private static async Task TryDeleteDirectoryAsync(string dir)
@@ -1714,11 +1748,17 @@ public sealed class VersionService
             foreach (var dir in Directory.GetDirectories(VersionsDirectory))
             {
                 if (known.Contains(dir, StringComparer.OrdinalIgnoreCase)) continue;
+                // 已经装好的目录一律不动：MarkComplete 有可能只写成了 complete、
+                // 没来得及删掉 installing，旧逻辑会把这种版本误删。
+                if (File.Exists(Path.Combine(dir, ".mic-complete"))) continue;
                 // 只删明确处于"安装中"的目录，避免误伤别的并发任务。
                 if (!File.Exists(Path.Combine(dir, ".mic-installing"))) continue;
                 try
                 {
+                    // 别名版本被删掉时，要把被它隐藏的源版本放出来。
+                    var hiddenParent = FindHiddenParent(dir);
                     Directory.Delete(dir, true);
+                    ReleaseHidden(hiddenParent);
                     removed++;
                     Log.Info($"取消后已删除未完成的版本目录：{Path.GetFileName(dir)}");
                 }
@@ -1795,10 +1835,18 @@ public sealed class VersionService
                             var value = Interlocked.Add(ref done, n);
                             reporter.ReportStage(stage, tasks.Count, Volatile.Read(ref counter), value, total, from, to);
                         }, ct, task.Size).ConfigureAwait(false);
-                        if (verifyHash && task.Size > 0)
+                        // 大小校验对资源文件也执行（成本极低）；哈希校验只在 verifyHash 时做。
+                        if (task.Size > 0)
                         {
                             var fi = new FileInfo(task.Path);
                             if (fi.Length != task.Size) throw new IOException($"文件大小不符：{fi.Length} != {task.Size}");
+                        }
+                        // 大小对不代表内容对：有 sha1 就核对，坏文件删掉让下一次重试重下。
+                        if (verifyHash && !string.IsNullOrWhiteSpace(task.Sha1) &&
+                            !VerifySha1(task.Path, task.Sha1))
+                        {
+                            try { File.Delete(task.Path); } catch { }
+                            throw new IOException($"SHA-1 校验失败：{Path.GetFileName(task.Path)}");
                         }
 
                         Interlocked.Increment(ref counter);
@@ -1908,8 +1956,11 @@ public sealed class VersionService
     {
         try
         {
-            File.Delete(Path.Combine(versionDir, ".mic-installing"));
+            // 先写完成标记、再删"安装中"标记。顺序反过来的话，
+            // 删标记抛异常（文件被占用等）会导致既没有 complete 又留着 installing，
+            // 已装好的版本会被扫描隐藏、甚至被取消清理误删。
             File.WriteAllText(Path.Combine(versionDir, ".mic-complete"), DateTime.UtcNow.ToString("O"));
+            File.Delete(Path.Combine(versionDir, ".mic-installing"));
         }
         catch { }
     }
@@ -1944,6 +1995,22 @@ public sealed class VersionService
     /// 统计版本目录大小。跳过 junction / 符号链接（例如共享存档的 <c>saves</c>），
     /// 否则会把整份全局存档算进每个版本，扫描也明显变慢。
     /// </summary>
+    /// <summary>核对文件的 SHA-1（流式计算，不整读进内存）。</summary>
+    private static bool VerifySha1(string path, string expected)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var actual = Convert.ToHexString(SHA1.HashData(stream));
+            return actual.Equals(expected, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"计算 SHA-1 失败：{path}", ex);
+            return false;
+        }
+    }
+
     private static long SafeDirectorySize(string dir)
     {
         long total = 0;

@@ -273,6 +273,8 @@ public sealed class TaskCenter
         item.Progress = 100;
         item.Status = status;
         if (!string.IsNullOrWhiteSpace(detail)) item.Detail = detail;
+        // 任务已结束，取消令牌不再需要，尽早释放句柄。
+        try { item.Cancellation.Dispose(); } catch { }
     }
 
     private static void Fail(TaskItem item, string message, Func<Task>? retry)
@@ -284,6 +286,7 @@ public sealed class TaskCenter
         item.ErrorMessage = message;
         item.Retry = retry;
         item.Status = "已失败";
+        try { item.Cancellation.Dispose(); } catch { }
     }
 
     private void OnUi(Action action)

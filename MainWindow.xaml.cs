@@ -50,6 +50,8 @@ public sealed partial class MainWindow : Window, IDialogService
         _state.Tasks.EnsureDispatcher(DispatcherQueue);
         // 从资源管理器手动删了版本目录、再切回启动器时，自动刷新版本页。
         Activated += MainWindow_Activated;
+        // 关闭窗口时如果还有任务在跑，先取消并等回退，别把半成品留在磁盘上。
+        AppWindow.Closing += MainWindow_Closing;
     }
 
     private async void OnTaskStarted(object? sender, EventArgs e)
@@ -62,6 +64,31 @@ public sealed partial class MainWindow : Window, IDialogService
         {
             Log.Warn("自动切换到任务列表失败", ex);
         }
+    }
+
+    private bool _shutdownConfirmed;
+
+    private void MainWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_shutdownConfirmed || _state.Tasks.RunningCount == 0) return;
+
+        // 还有任务在跑（例如 228 个资源正在删除/复制）：先拦下关闭，
+        // 取消任务并等它们回退完成，避免 .mic-resource-backup 残留、版本内资源缺失。
+        args.Cancel = true;
+        _ = ShutdownAfterCancellingTasksAsync();
+    }
+
+    private async Task ShutdownAfterCancellingTasksAsync()
+    {
+        foreach (var item in _state.Tasks.Items.Where(x => x.IsRunning).ToList())
+            _state.Tasks.Cancel(item);
+
+        var deadline = DateTime.UtcNow.AddSeconds(6);
+        while (_state.Tasks.RunningCount > 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
+
+        _shutdownConfirmed = true;
+        Close();
     }
 
     private DateTime _lastActivateRefresh = DateTime.MinValue;

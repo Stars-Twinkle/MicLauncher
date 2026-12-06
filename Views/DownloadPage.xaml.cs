@@ -265,6 +265,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
 
     private async Task RefreshLoaderOptionsAsync(string gameVersion, CancellationToken ct)
     {
+        // 记下发起时的加载器类型：等待期间用户可能又切了别的类型，
+        // 旧请求晚返回时不能覆盖新选择。
+        var kindAtStart = _loaderKind;
         _loaderOptions = new List<LoaderVersionInfo>();
         _selectedLoader = null;
         _loaderKey = "";
@@ -306,6 +309,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             }
 
             if (ct.IsCancellationRequested) return;
+            if (!string.Equals(_loaderKind, kindAtStart, StringComparison.Ordinal)) return;
             _selectedLoader = _loaderOptions.FirstOrDefault(x => x.Stable) ?? _loaderOptions.FirstOrDefault();
             LoaderVersionCombo.ItemsSource = _loaderOptions.Select(x => x.Label).ToList();
             LoaderVersionCombo.SelectedIndex = _selectedLoader is null ? -1 : 0;
@@ -982,6 +986,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         // 取消时用来清理：本次下载的目标文件，以及它在开始前是否已存在。
         string? downloadedPath = null;
         var existedBefore = false;
+        // 整合包导入会在 versions/ 下新建目录，取消时要清掉半成品。
+        var versionDirsBefore = _state.Versions.SnapshotVersionDirectories();
         var task = _shell.ShowTaskProgress("正在下载社区内容", cancelable: true, "正在准备下载…");
         CommunityDownloadButton.IsEnabled = false;
         try
@@ -1029,7 +1035,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         {
             task.Hide();
             DeletePartialDownload(downloadedPath, existedBefore);
-            _shell.Toast("下载已取消", "已删除本次下载的内容。", ToastKind.Info);
+            var cleaned = _state.Versions.CleanupIncompleteVersions(versionDirsBefore);
+            _shell.Toast("下载已取消", cleaned > 0
+                ? $"已删除本次下载的内容，并清理了 {cleaned} 个未完成的版本目录。"
+                : "已删除本次下载的内容。", ToastKind.Info);
+            await _state.RefreshVersionsAsync(force: true);
         }
         catch (Exception ex)
         {

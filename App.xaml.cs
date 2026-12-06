@@ -8,6 +8,13 @@ public partial class App : Application
     public static AppState State { get; private set; } = null!;
     public static MainWindow? Shell { get; private set; }
 
+    /// <summary>
+    /// 单实例锁。两个实例同时运行会各自全量写 <c>data/config.json</c>，
+    /// 后保存的那个会覆盖掉另一个新增的账户或令牌。
+    /// 静态字段持有引用，避免 Mutex 被回收。
+    /// </summary>
+    private static Mutex? _instanceMutex;
+
     public App()
     {
         InitializeComponent();
@@ -31,6 +38,15 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        // 已经有一个实例在跑：直接退出，避免两个进程互相覆盖 config.json。
+        _instanceMutex = new Mutex(true, @"Local\MicLauncher.SingleInstance", out var createdNew);
+        if (!createdNew)
+        {
+            Log.Info("检测到已有实例在运行，本次启动退出。");
+            Exit();
+            return;
+        }
+
         Shell = new MainWindow();
         Shell.Activate();
     }

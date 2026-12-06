@@ -341,8 +341,11 @@ public sealed class MicrosoftAuthService
             throw new AuthenticationExpiredException(
                 "此账户缺少 Client ID 记录，请在设置中选择登录配置后重新登录 Microsoft 账户。");
 
+        // 不能只看 ProtectedAccessToken 字符串非空：换机器/换 Windows 用户后 DPAPI 解不开，
+        // 它是空串，游戏会拿到空的 --accessToken（被成对丢弃）当未登录处理。
+        var accessToken = SecretProtector.Unprotect(account.ProtectedAccessToken);
         var expired = account.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300
-                      || string.IsNullOrWhiteSpace(account.ProtectedAccessToken);
+                      || string.IsNullOrWhiteSpace(accessToken);
         // 1.20.5+ 的 --xuid 依赖它。老账户升级后是空的，这里静默补一次，
         // 省得用户为了拿 XUID 去重新登录（还会撞上微软的登录限流）。
         var needsXuid = string.IsNullOrWhiteSpace(account.Xuid);

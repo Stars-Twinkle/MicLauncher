@@ -36,6 +36,9 @@ public sealed class LaunchService
         {
             status?.Report("正在检查正版登录状态…");
             await _auth.EnsureFreshAsync(account, ct).ConfigureAwait(false);
+            // 刷新后 access/refresh token 都变了（refresh token 会轮换），必须落盘，
+            // 否则下次启动还用磁盘里的旧 refresh token，可能已经作废。
+            _config.Save();
         }
 
         status?.Report("正在解析游戏版本…");

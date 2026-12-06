@@ -85,8 +85,10 @@ public sealed class UpdateService
     private async Task<string?> ResolveLatestTagAsync(CancellationToken ct)
     {
         var official = $"https://github.com/{Owner}/{Repo}/releases/latest";
-        var candidates = new List<string> { official };
+        // 镜像优先（与设置页说明一致），官方兜底。
+        var candidates = new List<string>();
         if (UseMirror && MirrorPrefix.Length > 0) candidates.Add(MirrorPrefix + official);
+        candidates.Add(official);
 
         foreach (var url in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -100,6 +102,11 @@ public sealed class UpdateService
                 var tag = target.TrimEnd('/').Split('/').LastOrDefault();
                 if (!string.IsNullOrWhiteSpace(tag) && tag.StartsWith('v'))
                     return tag;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // HttpClient 自身超时也会抛 OCE：ct 没取消就说明是超时，继续试下一个源。
+                Log.Warn($"解析最新版本超时：{url}");
             }
             catch (OperationCanceledException)
             {
