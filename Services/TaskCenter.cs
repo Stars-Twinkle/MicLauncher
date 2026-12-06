@@ -94,7 +94,8 @@ public sealed class TaskItem : INotifyPropertyChanged
 
     // 直接暴露 Visibility，避免为一个布尔到可见性的转换引入 Converter。
     public Visibility CancelVisibility => IsRunning && CanCancel ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility CloseVisibility => IsFinished ? Visibility.Visible : Visibility.Collapsed;
+    // × 始终可见：运行中点它就是"取消"（调用方会走取消清理，例如回退未完成的资源改动）。
+    public Visibility CloseVisibility => Visibility.Visible;
     public Visibility ProgressVisibility => IsIndeterminate ? Visibility.Collapsed : Visibility.Visible;
     public Visibility SpinnerVisibility => IsIndeterminate && IsRunning ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ErrorVisibility => IsFailed ? Visibility.Visible : Visibility.Collapsed;
@@ -219,12 +220,23 @@ public sealed class TaskCenter
         });
     }
 
+    /// <summary>移除单条。运行中的任务先取消（调用方会执行取消清理），再移除记录。</summary>
     public void RemoveItem(TaskItem item)
     {
         OnUi(() =>
         {
+            if (item.IsRunning)
+            {
+                // 运行中点 ×：取消任务，让调用方回退未完成的改动。
+                item.Cancellation.Cancel();
+            }
+            else
+            {
+                // 已完成的任务：只清掉记录。
+                try { item.Cancellation.Dispose(); } catch { }
+            }
+
             if (!Items.Remove(item)) return;
-            try { item.Cancellation.Dispose(); } catch { }
             Changed?.Invoke(this, EventArgs.Empty);
         });
     }

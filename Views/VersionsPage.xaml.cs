@@ -156,6 +156,8 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         var root = _state.Settings.GameDirectory;
         var versionDir = _state.Versions.VersionDirectory(version.Id);
         var selected = new HashSet<string>(SelectedResources(version.Id), StringComparer.OrdinalIgnoreCase);
+        // 操作前的勾选快照：取消时要连同设置一起回退。
+        var previousSelection = SelectedResources(version.Id).ToList();
 
         // Mod 元数据要读 jar，文件多时放后台线程，避免对话框弹出前卡住 UI。
         var mods = await Task.Run(() => ReadModMetadata(root, versionDir));
@@ -375,19 +377,12 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         {
             await Task.Run(async () =>
             {
-                // 1) 从版本目录删除被取消的项。只动版本目录，全局原文件不碰。
-                foreach (var relative in removedFromVersion)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (_state.Versions.RemoveVersionFile(versionDir, relative)) removedCount++;
-                    Report("正在从版本内卸载", Path.GetFileName(relative));
-                }
-
-                // 2) 全局勾选项复制进版本目录，进度按文件回调。
-                var reporter = new Progress<string>(relative => Report("正在纳入全局资源", Path.GetFileName(relative)));
-                var sync = await _state.Versions.ApplyVersionResourcesAsync(version, chosenGlobal, reporter, ct)
-                    .ConfigureAwait(false);
-                addedCount = sync.Added.Count;
+                var reporter = new Progress<string>(relative =>
+                    Report("正在应用版本资源", Path.GetFileName(relative)));
+                var result = await _state.Versions.ApplyVersionResourceChangesAsync(
+                    version, removedFromVersion, chosenGlobal, reporter, ct).ConfigureAwait(false);
+                removedCount = result.Removed;
+                addedCount = result.Added;
             }, ct).ConfigureAwait(true);
 
             task.Complete("版本资源已更新",
@@ -396,8 +391,13 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         }
         catch (OperationCanceledException)
         {
+            // 文件已由服务层回退，这里把勾选设置也恢复成操作前的样子。
+            if (previousSelection.Count == 0) _state.Settings.VersionResources.Remove(version.Id);
+            else _state.Settings.VersionResources[version.Id] = previousSelection;
+            _state.Config.Save();
+
             task.Hide();
-            _shell.Toast("已取消应用资源", "已处理的项已生效，其余保持原样。", ToastKind.Info);
+            _shell.Toast("已取消并回退", "本次对 Mod / 资源的修改已全部恢复到操作前。", ToastKind.Info);
             ShowDetail(version);
             return;
         }

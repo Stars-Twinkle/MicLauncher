@@ -24,6 +24,9 @@ public sealed class InstallProgress
 /// </summary>
 public sealed record ResourceSyncResult(IReadOnlyList<string> Added, IReadOnlyList<string> Removed);
 
+/// <summary>一次资源改动的结果（卸载数 / 纳入数）。</summary>
+public sealed record ResourceChangeResult(int Removed, int Added);
+
 public sealed class ResolvedVersion
 {
     public string Id { get; set; } = "";
@@ -1213,6 +1216,115 @@ public sealed class VersionService
             Log.Warn($"卸载版本内资源失败：{relative}", ex);
         }
         return false;
+    }
+
+    /// <summary>
+    /// 应用一次资源改动。
+    ///
+    /// 被移除的项先**移动到备份目录**再算删除；如果任务在过程中被取消，
+    /// 会把已经处理的部分整体回退（备份移回、本次新增删掉），
+    /// 保证「取消 = 回到操作前」。成功完成后备份即清理，不再支持回退。
+    /// </summary>
+    public async Task<ResourceChangeResult> ApplyVersionResourceChangesAsync(InstalledVersion version,
+        IReadOnlyCollection<string> remove, IReadOnlyCollection<string> add,
+        IProgress<string>? progress = null, CancellationToken ct = default)
+    {
+        var versionDir = Path.Combine(VersionsDirectory, version.Id);
+        Directory.CreateDirectory(versionDir);
+
+        var backupRoot = Path.Combine(versionDir, ".mic-resource-backup", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        var moved = new List<(string Relative, string Backup)>();
+        var added = new List<string>();
+
+        try
+        {
+            foreach (var relative in remove)
+            {
+                ct.ThrowIfCancellationRequested();
+                var path = VersionResourcePaths.ResolveInside(versionDir, relative);
+                if (path is not null && File.Exists(path))
+                {
+                    try
+                    {
+                        var backup = Path.Combine(backupRoot, relative.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+                        File.Move(path, backup);
+                        moved.Add((relative, backup));
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"备份待卸载资源失败：{relative}", ex);
+                    }
+                }
+                progress?.Report(relative);
+            }
+
+            foreach (var relative in add)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (CopyVersionResource(versionDir, relative)) added.Add(relative);
+                progress?.Report(relative);
+            }
+
+            await WriteResourceManifestAsync(versionDir, add, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await RollbackAsync(versionDir, moved, added).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            // 成功或回退后都不需要备份了。
+            await TryDeleteDirectoryAsync(backupRoot).ConfigureAwait(false);
+            await TryDeleteDirectoryAsync(Path.GetDirectoryName(backupRoot)!).ConfigureAwait(false);
+        }
+
+        return new ResourceChangeResult(moved.Count, added.Count);
+    }
+
+    private async Task RollbackAsync(string versionDir, List<(string Relative, string Backup)> moved,
+        List<string> added)
+    {
+        var restored = 0;
+        var deleted = 0;
+
+        foreach (var (relative, backup) in moved)
+        {
+            try
+            {
+                if (!File.Exists(backup)) continue;
+                var target = VersionResourcePaths.ResolveInside(versionDir, relative);
+                if (target is null) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Move(backup, target, true);
+                restored++;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"回退资源失败：{relative}", ex);
+            }
+        }
+
+        foreach (var relative in added)
+        {
+            if (RemoveVersionFile(versionDir, relative)) deleted++;
+        }
+
+        Log.Info($"资源改动已回退：恢复 {restored} 项，删除本次新增 {deleted} 项。");
+        await Task.CompletedTask;
+    }
+
+    private static async Task TryDeleteDirectoryAsync(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir)) await Task.Run(() => Directory.Delete(dir, true)).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 目录非空（还有别的备份）或正被占用，忽略。
+        }
     }
 
     /// <summary>
