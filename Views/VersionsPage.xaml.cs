@@ -406,7 +406,7 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         {
             Log.Error("应用版本资源失败", ex);
             task.Fail($"应用版本资源失败：{ex.Message}");
-            _shell.Toast("应用资源失败", "可在「任务列表」里查看原因。", ToastKind.Error);
+            _shell.Toast("应用资源失败", ex.Message, ToastKind.Error);
             ShowDetail(version);
             return;
         }
@@ -686,19 +686,19 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
         if (_selected is null) return;
-        var ok = await _shell.ConfirmAsync("删除版本",
-            $"确定要删除“{_selected.DisplayName}”吗？\r\n\r\n只移除 versions 下的版本目录，不会删除存档、资源或模组。",
-            "删除", danger: true);
+        var id = _selected.Id;
+        var ok = await _shell.ConfirmAsync("移除版本",
+            $"确定移除“{_selected.DisplayName}”吗？\r\n\r\n整个版本目录（含本地存档、资源和模组）将保留在游戏目录的 .mic-deleted-versions 下。此操作不会释放磁盘空间。",
+            "移至备份", danger: true);
         if (!ok) return;
         try
         {
-            var id = _selected.Id;
-            await _state.Versions.DeleteVersionAsync(id);
+            var archive = await _state.Versions.DeleteVersionAsync(id);
             _selected = null;
             _selectedId = "";
             await _state.RefreshVersionsAsync(force: true);
             Rebuild();
-            _shell.Toast("版本已删除", id, ToastKind.Success);
+            _shell.Toast("版本已移至备份", archive, ToastKind.Success);
         }
         catch (Exception ex)
         {

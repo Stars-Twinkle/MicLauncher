@@ -34,6 +34,7 @@ public sealed class ResolvedVersion
     public string MainClass { get; set; } = "";
     public string JarId { get; set; } = "";
     public string ClientJar { get; set; } = "";
+    public DownloadInfo? ClientDownload { get; set; }
     public string VersionDirectory { get; set; } = "";
     public string AssetsId { get; set; } = "legacy";
     public AssetIndexInfo? AssetIndex { get; set; }
@@ -398,11 +399,16 @@ public sealed class VersionService
 
         try
         {
-            if (!File.Exists(resolved.ClientJar))
+            var client = resolved.ClientDownload;
+            if (!ValidDownload(resolved.ClientJar, client?.Size ?? 0, client?.Sha1))
             {
-                var baseSummary = await FindSummaryAsync(resolved.JarId, ct).ConfigureAwait(false);
-                var baseDetail = await GetVersionDetailAsync(baseSummary, ct).ConfigureAwait(false);
-                if (baseDetail.Downloads?.Client is not { } client || string.IsNullOrWhiteSpace(client.Url))
+                if (client is null || string.IsNullOrWhiteSpace(client.Url))
+                {
+                    var baseSummary = await FindSummaryAsync(resolved.JarId, ct).ConfigureAwait(false);
+                    var baseDetail = await GetVersionDetailAsync(baseSummary, ct).ConfigureAwait(false);
+                    client = baseDetail.Downloads?.Client;
+                }
+                if (client is null || string.IsNullOrWhiteSpace(client.Url))
                     throw new InvalidOperationException("版本缺少客户端下载信息，无法补全。");
                 await DownloadFilesAsync(new List<DownloadTask>
                 {
@@ -416,7 +422,7 @@ public sealed class VersionService
                 var artifact = library.Downloads?.Artifact;
                 var path = artifact?.Path ?? library.MavenPath;
                 var destination = Path.Combine(LibrariesDirectory, path.Replace('/', '\\'));
-                if (!File.Exists(destination))
+                if (!ValidDownload(destination, artifact?.Size ?? 0, artifact?.Sha1))
                 {
                     var url = artifact?.Url;
                     if (string.IsNullOrWhiteSpace(url))
@@ -441,7 +447,7 @@ public sealed class VersionService
                         : null;
                     var nativePath = native?.Path ?? MavenPathWithClassifier(library.Name, classifier);
                     var nativeDest = Path.Combine(LibrariesDirectory, nativePath.Replace('/', '\\'));
-                    if (!File.Exists(nativeDest))
+                    if (!ValidDownload(nativeDest, native?.Size ?? 0, native?.Sha1))
                     {
                         var nativeUrl = native?.Url;
                         if (string.IsNullOrWhiteSpace(nativeUrl))
@@ -1233,7 +1239,8 @@ public sealed class VersionService
         var versionDir = Path.Combine(VersionsDirectory, version.Id);
         Directory.CreateDirectory(versionDir);
 
-        var backupRoot = Path.Combine(versionDir, ".mic-resource-backup", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        var backupRoot = Path.Combine(versionDir, ".mic-resource-backup", Guid.NewGuid().ToString("N"));
+        var staging = Path.Combine(backupRoot, "staging");
         var moved = new List<(string Relative, string Backup, bool IsDirectory)>();
         var added = new List<string>();
         var rollbackComplete = true;
@@ -1264,7 +1271,7 @@ public sealed class VersionService
                     }
                     catch (Exception ex)
                     {
-                        Log.Warn($"备份待卸载资源失败：{relative}", ex);
+                        throw new IOException($"备份待卸载资源失败：{relative}", ex);
                     }
                 }
                 progress?.Report(relative);
@@ -1273,7 +1280,15 @@ public sealed class VersionService
             foreach (var relative in add)
             {
                 ct.ThrowIfCancellationRequested();
-                if (CopyVersionResource(versionDir, relative)) added.Add(relative);
+                var target = VersionResourcePaths.ResolveInside(versionDir, relative)
+                    ?? throw new IOException($"无效资源路径：{relative}");
+                if (!CopyVersionResource(staging, relative))
+                    throw new IOException($"无法复制资源：{relative}");
+                var staged = VersionResourcePaths.ResolveInside(staging, relative)!;
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (Directory.Exists(staged)) Directory.Move(staged, target);
+                else File.Move(staged, target);
+                added.Add(relative);
                 progress?.Report(relative);
             }
 
@@ -1281,9 +1296,11 @@ public sealed class VersionService
             // 只写本次新增的话，下次启动时旧资源会脱离清单管理。
             await WriteResourceManifestAsync(versionDir, manifest, ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex)
         {
             rollbackComplete = await RollbackAsync(versionDir, moved, added).ConfigureAwait(false);
+            if (!rollbackComplete)
+                throw new IOException($"资源回退未完成，请检查备份：{backupRoot}", ex);
             throw;
         }
         finally
@@ -1291,7 +1308,7 @@ public sealed class VersionService
             if (rollbackComplete)
             {
                 await TryDeleteDirectoryAsync(backupRoot).ConfigureAwait(false);
-                await TryDeleteDirectoryAsync(Path.GetDirectoryName(backupRoot)!).ConfigureAwait(false);
+                // 父目录可能包含以前未能恢复的备份，不递归删除。
             }
             else
             {
@@ -1316,22 +1333,17 @@ public sealed class VersionService
         {
             try
             {
-                var target = VersionResourcePaths.ResolveInside(versionDir, relative);
-                if (target is null) continue;
-
+                var target = VersionResourcePaths.ResolveInside(versionDir, relative)
+                    ?? throw new IOException($"无效资源路径：{relative}");
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 if (isDirectory)
                 {
-                    if (!Directory.Exists(backup)) continue;
-                    if (Directory.Exists(target)) Directory.Delete(target, true);
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                     Directory.Move(backup, target);
                     restored++;
                 }
                 else
                 {
-                    if (!File.Exists(backup)) continue;
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    File.Move(backup, target, true);
+                    File.Move(backup, target);
                     restored++;
                 }
             }
@@ -1345,6 +1357,7 @@ public sealed class VersionService
         foreach (var relative in added)
         {
             if (RemoveVersionFile(versionDir, relative)) deleted++;
+            else complete = false;
         }
 
         Log.Info($"资源改动已回退：恢复 {restored} 项，删除本次新增 {deleted} 项，{(complete ? "已完整恢复" : "存在失败项")}。");
@@ -1442,24 +1455,24 @@ public sealed class VersionService
         CancellationToken ct)
     {
         var manifestPath = Path.Combine(versionDir, ".mic-resources.json");
+        ct.ThrowIfCancellationRequested();
+        if (selected.Count == 0)
+        {
+            File.Delete(manifestPath);
+            return;
+        }
+        var temp = manifestPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            if (selected.Count == 0)
-            {
-                if (File.Exists(manifestPath)) File.Delete(manifestPath);
-                return;
-            }
-            await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(selected), Encoding.UTF8, ct)
+            await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(selected), Encoding.UTF8, ct)
                 .ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            File.Move(temp, manifestPath, true);
         }
-        catch (OperationCanceledException)
+        finally
         {
-            // 取消必须往上抛，否则上层会当成成功收尾、把回退用的备份删掉。
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("写入版本资源清单失败", ex);
+            try { File.Delete(temp); }
+            catch (Exception ex) { Log.Warn("清理临时资源清单失败", ex); }
         }
     }
 
@@ -1651,6 +1664,7 @@ public sealed class VersionService
             MainClass = detailList.Select(x => x.MainClass)
                 .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)) ?? "",
             JarId = jarId,
+            ClientDownload = jarDetail.Detail?.Downloads?.Client,
             VersionDirectory = Path.Combine(VersionsDirectory, top.Folder),
             ClientJar = Path.Combine(VersionsDirectory, jarId, jarId + ".jar"),
             AssetIndex = assetDetail.Detail?.AssetIndex,
@@ -1673,16 +1687,18 @@ public sealed class VersionService
         return resolved;
     }
 
-    public async Task DeleteVersionAsync(string versionId)
+    public async Task<string> DeleteVersionAsync(string versionId)
     {
         var dir = Path.Combine(VersionsDirectory, versionId);
-        // 别名版本（自定义名字的壳）删除后，要把被它隐藏的源版本放出来，
-        // 否则源目录永远带着 .mic-hidden，在版本列表里消失。
         var hiddenParent = FindHiddenParent(dir);
-        if (Directory.Exists(dir))
-            await Task.Run(() => Directory.Delete(dir, true)).ConfigureAwait(false);
+        // 同卷移动整个目录，保留独有的模组、普通存档目录和目录联接。
+        var archive = Path.Combine(MinecraftDirectory, ".mic-deleted-versions",
+            $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}", versionId);
+        Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
+        await Task.Run(() => Directory.Move(dir, archive)).ConfigureAwait(false);
         ReleaseHidden(hiddenParent);
-        Log.Info($"已删除版本 {versionId}。");
+        Log.Info($"版本 {versionId} 已移到 {archive}。");
+        return archive;
     }
 
     private string? FindHiddenParent(string versionDir)
@@ -1792,30 +1808,17 @@ public sealed class VersionService
         tasks = tasks.GroupBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
         var total = tasks.Sum(x => Math.Max(0, x.Size));
         reporter.SetEstimatedBytes(total);
+        var outstanding = new List<DownloadTask>();
         long done = 0;
-        var initialDone = 0L;
         foreach (var task in tasks)
         {
-            try
-            {
-                if (File.Exists(task.Path) && (task.Size <= 0 || new FileInfo(task.Path).Length == task.Size))
-                {
-                    initialDone += Math.Max(0, task.Size);
-                }
-            }
-            catch { }
+            ct.ThrowIfCancellationRequested();
+            if (ValidDownload(task.Path, task.Size, verifyHash ? task.Sha1 : null))
+                done += Math.Max(0, task.Size);
+            else
+                outstanding.Add(task);
         }
-
-        done = initialDone;
         reporter.ReportStage(stage, tasks.Count, 0, done, total, from, to);
-        var outstanding = tasks.Where(x =>
-        {
-            try
-            {
-                return !(File.Exists(x.Path) && (x.Size <= 0 || new FileInfo(x.Path).Length == x.Size));
-            }
-            catch { return true; }
-        }).ToList();
         if (outstanding.Count == 0)
         {
             reporter.ReportStage(stage, tasks.Count, tasks.Count, total, total, from, to);
@@ -1999,10 +2002,19 @@ public sealed class VersionService
             ? value.GetString()
             : null;
 
-    /// <summary>
-    /// 统计版本目录大小。跳过 junction / 符号链接（例如共享存档的 <c>saves</c>），
-    /// 否则会把整份全局存档算进每个版本，扫描也明显变慢。
-    /// </summary>
+    /// <summary>检查非空、已知长度和可用摘要。</summary>
+    private static bool ValidDownload(string path, long size, string? sha1)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists || file.Length == 0 || (size > 0 && file.Length != size)) return false;
+            return string.IsNullOrWhiteSpace(sha1) || VerifySha1(path, sha1);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>核对文件的 SHA-1（流式计算，不整读进内存）。</summary>
     private static bool VerifySha1(string path, string expected)
     {
