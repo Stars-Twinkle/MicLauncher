@@ -687,18 +687,19 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
     {
         if (_selected is null) return;
         var id = _selected.Id;
-        var ok = await _shell.ConfirmAsync("移除版本",
-            $"确定移除“{_selected.DisplayName}”吗？\r\n\r\n整个版本目录（含本地存档、资源和模组）将保留在游戏目录的 .mic-deleted-versions 下。此操作不会释放磁盘空间。",
-            "移至备份", danger: true);
+        var ok = await _shell.ConfirmAsync("永久删除版本",
+            $"确定要永久删除“{_selected.DisplayName}”吗？\r\n\r\n" +
+            $"将删除整个版本目录 versions\\{id}，包括其中的本地存档、模组和资源。此操作不会备份，也不会移入回收站。",
+            "永久删除", danger: true);
         if (!ok) return;
         try
         {
-            var archive = await _state.Versions.DeleteVersionAsync(id);
+            await _state.Versions.DeleteVersionAsync(id);
             _selected = null;
             _selectedId = "";
             await _state.RefreshVersionsAsync(force: true);
             Rebuild();
-            _shell.Toast("版本已移至备份", archive, ToastKind.Success);
+            _shell.Toast("版本已删除", id, ToastKind.Success);
         }
         catch (Exception ex)
         {

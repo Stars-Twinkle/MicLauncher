@@ -1687,18 +1687,31 @@ public sealed class VersionService
         return resolved;
     }
 
-    public async Task<string> DeleteVersionAsync(string versionId)
+    public async Task DeleteVersionAsync(string versionId)
     {
         var dir = Path.Combine(VersionsDirectory, versionId);
+        // 别名版本（自定义名字的壳）删除后，要把被它隐藏的源版本放出来，
+        // 否则源目录永远带着 .mic-hidden，在版本列表里消失。
         var hiddenParent = FindHiddenParent(dir);
-        // 同卷移动整个目录，保留独有的模组、普通存档目录和目录联接。
-        var archive = Path.Combine(MinecraftDirectory, ".mic-deleted-versions",
-            $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}", versionId);
-        Directory.CreateDirectory(Path.GetDirectoryName(archive)!);
-        await Task.Run(() => Directory.Move(dir, archive)).ConfigureAwait(false);
+        if (Directory.Exists(dir))
+        {
+            await Task.Run(() =>
+            {
+                var version = new DirectoryInfo(dir);
+                if (version.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    version.Delete(recursive: false);
+                    return;
+                }
+                // 隔离版本可能通过 saves 联接共享存档。只解除联接，普通目录随版本删除。
+                var saves = new DirectoryInfo(Path.Combine(dir, "saves"));
+                if (saves.Exists && saves.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    saves.Delete(recursive: false);
+                version.Delete(recursive: true);
+            }).ConfigureAwait(false);
+        }
         ReleaseHidden(hiddenParent);
-        Log.Info($"版本 {versionId} 已移到 {archive}。");
-        return archive;
+        Log.Info($"已删除版本 {versionId}。");
     }
 
     private string? FindHiddenParent(string versionDir)
