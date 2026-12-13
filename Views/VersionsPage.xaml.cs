@@ -683,17 +683,41 @@ public sealed partial class VersionsPage : UserControl, IRefreshablePage
         }
     }
 
+    private async Task<bool> ConfirmDeleteVersionAsync(InstalledVersion version)
+    {
+        const string phrase = "确认删除";
+        var input = new TextBox { Header = $"请输入“{phrase}”以继续" };
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(new TextBlock
+        {
+            Text = $"将永久删除“{version.DisplayName}”的整个版本目录 versions\\{version.Id}，" +
+                   "包括其中的本地存档、模组和资源。此操作不会备份，也不会移入回收站。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        content.Children.Add(input);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "永久删除版本",
+            Content = content,
+            PrimaryButtonText = "永久删除",
+            CloseButtonText = "取消",
+            IsPrimaryButtonEnabled = false,
+            DefaultButton = ContentDialogButton.None
+        };
+        input.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = input.Text == phrase;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary && input.Text == phrase;
+    }
+
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
-        if (_selected is null) return;
-        var id = _selected.Id;
-        var ok = await _shell.ConfirmAsync("永久删除版本",
-            $"确定要永久删除“{_selected.DisplayName}”吗？\r\n\r\n" +
-            $"将删除整个版本目录 versions\\{id}，包括其中的本地存档、模组和资源。此操作不会备份，也不会移入回收站。",
-            "永久删除", danger: true);
-        if (!ok) return;
+        var version = _selected;
+        if (version is null) return;
+        var id = version.Id;
         try
         {
+            if (!await ConfirmDeleteVersionAsync(version)) return;
             await _state.Versions.DeleteVersionAsync(id);
             _selected = null;
             _selectedId = "";
