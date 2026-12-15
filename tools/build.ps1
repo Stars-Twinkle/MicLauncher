@@ -31,6 +31,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 $proj = Join-Path $repo 'MicLauncher.csproj'
 if (-not (Test-Path $proj)) { throw "找不到项目：$proj" }
 
+& (Join-Path $PSScriptRoot 'gen-secrets.ps1')
+
 if ($Publish) {
     $releaseScript = Join-Path $PSScriptRoot 'release.ps1'
     & $releaseScript

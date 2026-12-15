@@ -7,3 +7,6 @@ installer/Output/
 *.suo
 .vs/
 launch-debug.txt
+
+# 构建时由 tools/gen-secrets.ps1 生成的密钥文件（不含 key 的源码不提交）
+Services/CurseForgeCredentials.Generated.cs

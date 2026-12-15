@@ -61,4 +61,16 @@
     </ItemGroup>
     <Delete Files="@(_PublishPdb)" ContinueOnError="true"/>
   </Target>
+
+  <!-- 仓库不含 key：tools\build.ps1 / tools\release.ps1 在构建前调用 tools/gen-secrets.ps1，
+       它从环境变量（CURSEFORGE_API_KEY）或密钥目录（AIKey / F:\Key 下的 CurseForge.txt）读取
+       并生成 Services/CurseForgeCredentials.Generated.cs（已 gitignore），再编译进程序集。
+       生成文件不存在时用仓库内的空实现兜底：项目仍可编译，只是 CurseForge 相关功能不可用。 -->
+  <ItemGroup>
+    <Compile Remove="Services\CurseForgeCredentials.Generated*.cs" />
+    <Compile Include="Services\CurseForgeCredentials.Generated.cs"
+             Condition="Exists('Services\CurseForgeCredentials.Generated.cs')" />
+    <Compile Include="Services\CurseForgeCredentials.Generated.Default.cs"
+             Condition="!Exists('Services\CurseForgeCredentials.Generated.cs')" />
+  </ItemGroup>
 </Project>

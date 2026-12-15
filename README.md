@@ -87,6 +87,20 @@ bin/x64/Debug/net8.0-windows10.0.19041.0/win-x64/MicLauncher.exe
 
 只需要 .NET 8 SDK，不需要 Visual Studio 或单独安装 Windows SDK。更多开发细节见 [docs/dev](docs/dev/README.md)。
 
+### CurseForge API Key（不进仓库）
+
+仓库**不包含**任何 key。CurseForge 的 API Key 在构建时注入：
+
+- 环境变量 `CURSEFORGE_API_KEY`，或
+- 密钥目录（环境变量 `AIKey` 指向的目录，默认 `F:\Key`）下的 `CurseForge.txt`
+
+`tools\build.ps1` / `tools\release.ps1` 会在构建前自动调用 `tools\gen-secrets.ps1`，把 key
+按 `Base64(XOR 0xA7)` 写入 `Services/CurseForgeCredentials.Generated.cs`（已 `.gitignore`），
+再编译进程序集。直接 `dotnet build` 也能编译，但会使用仓库里的空实现
+（`CurseForgeCredentials.Generated.Default.cs`），CurseForge 相关功能不可用。
+
+> 注意：编码只是避免明文出现在源码/二进制里，**不能防反编译** —— 发布版 exe 里的 key 仍可能被提取。
+
 ### 发布便携版
 
 ```powershell

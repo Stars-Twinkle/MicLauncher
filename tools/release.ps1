@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$OutputRoot = (Join-Path $PSScriptRoot '..\artifacts')
 )
 
@@ -34,6 +34,9 @@ foreach ($candidate in $candidates) {
     }
 }
 if (-not $dotnet) { throw '.NET SDK not found.' }
+
+# 构建前注入密钥（仓库不含 key；没有 key 时生成空实现）。
+& (Join-Path $PSScriptRoot 'gen-secrets.ps1')
 
 Push-Location $projectRoot
 try {
