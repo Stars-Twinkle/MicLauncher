@@ -102,7 +102,7 @@ public sealed class ConfigService
         Settings.DownloadThreads = Math.Clamp(Settings.DownloadThreads, 4, 64);
         if (Settings.DownloadSource is not ("Official" or "BMCLAPI"))
             Settings.DownloadSource = "Official";
-        if (Settings.UpdateSource is not ("GitHub" or "Mirror"))
+        if (Settings.UpdateSource is not ("GitHub" or "Mirror" or "Official"))
             Settings.UpdateSource = "GitHub";
         if (string.IsNullOrWhiteSpace(Settings.UpdateMirror))
             Settings.UpdateMirror = "https://gh-proxy.com/";

@@ -11,7 +11,7 @@ public sealed class AppSettings
     public int DownloadThreads { get; set; } = 12;
     public string DownloadSource { get; set; } = "Official";
 
-    /// <summary>更新源：GitHub 官方或镜像。</summary>
+    /// <summary>更新源：GitHub（官方）/ Mirror（镜像前缀）/ Official（官网 miclauncher.cn）。</summary>
     public string UpdateSource { get; set; } = "GitHub";
 
     /// <summary>镜像前缀，形如 https://gh-proxy.com/，仅在 UpdateSource=Mirror 时使用。</summary>

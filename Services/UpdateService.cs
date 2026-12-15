@@ -26,6 +26,10 @@ public sealed class UpdateService
     private const string Repo = "MicLauncher";
     private const string LatestApi = $"https://api.github.com/repos/{Owner}/{Repo}/releases/latest";
 
+    /// <summary>官网（miclauncher.cn）更新通道。</summary>
+    private const string OfficialSiteUrl = "https://www.miclauncher.cn";
+    private const string OfficialLatestApi = OfficialSiteUrl + "/api/latest.php";
+
     private readonly ConfigService _config;
 
     /// <summary>探测最新 tag 用的客户端：**不跟随重定向**，才能读到 Location。</summary>
@@ -45,6 +49,10 @@ public sealed class UpdateService
 
     private bool UseMirror =>
         string.Equals(_config.Settings.UpdateSource, "Mirror", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>官网更新源：检查更新与下载安装包都走 miclauncher.cn。</summary>
+    private bool UseOfficial =>
+        string.Equals(_config.Settings.UpdateSource, "Official", StringComparison.OrdinalIgnoreCase);
 
     private string MirrorPrefix
     {
@@ -69,6 +77,10 @@ public sealed class UpdateService
     /// </summary>
     public async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
     {
+        // 官网更新通道：直接查 miclauncher.cn 的 /api/latest.php，不依赖 GitHub。
+        if (UseOfficial)
+            return await CheckViaOfficialAsync(ct).ConfigureAwait(false);
+
         var tag = await ResolveLatestTagAsync(ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(tag))
         {
@@ -152,6 +164,63 @@ public sealed class UpdateService
 
         var page = $"https://github.com/{Owner}/{Repo}/releases/tag/{tag}";
         return new UpdateInfo(version, tag, "", page, new[] { new UpdateAsset(name, url, size) });
+    }
+
+    /// <summary>
+    /// 官网更新通道：GET https://www.miclauncher.cn/api/latest.php
+    /// 返回 { ok, version, tag, notes, page_url, published_at, assets[{ name, kind, url, size, sha256 }] }。
+    /// 安装包的 url 可直接下载（会 302 到静态文件，返回的文件是完整安装包）。
+    /// </summary>
+    private async Task<UpdateInfo?> CheckViaOfficialAsync(CancellationToken ct)
+    {
+        try
+        {
+            var json = await HttpService.GetRawAsync(OfficialLatestApi, null, ct).ConfigureAwait(false);
+            var info = ParseOfficial(json);
+            if (info is null) return null;
+            return IsNewer(info.Version) ? info : null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"检查更新失败：{OfficialLatestApi}", ex);
+            throw new InvalidOperationException(
+                "无法连接到官网更新服务器（miclauncher.cn）。可在设置里切换到 GitHub 源后重试。\n" + ex.Message, ex);
+        }
+    }
+
+    private static UpdateInfo? ParseOfficial(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False)
+            return null;
+
+        var version = root.TryGetProperty("version", out var vEl) ? vEl.GetString() ?? "" : "";
+        if (string.IsNullOrWhiteSpace(version)) return null;
+
+        var tag = root.TryGetProperty("tag", out var tEl) ? tEl.GetString() ?? "" : "";
+        if (string.IsNullOrWhiteSpace(tag)) tag = "v" + version;
+        var notes = root.TryGetProperty("notes", out var nEl) ? nEl.GetString() ?? "" : "";
+        var page = root.TryGetProperty("page_url", out var pEl) ? pEl.GetString() ?? "" : "";
+
+        var assets = new List<UpdateAsset>();
+        if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in assetsEl.EnumerateArray())
+            {
+                var name = item.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
+                var url = item.TryGetProperty("url", out var urlEl) ? urlEl.GetString() ?? "" : "";
+                var size = item.TryGetProperty("size", out var sizeEl) && sizeEl.TryGetInt64(out var value) ? value : 0;
+                if (name.Length > 0 && url.Length > 0) assets.Add(new UpdateAsset(name, url, size));
+            }
+        }
+
+        return new UpdateInfo(version, tag, notes, page, assets);
     }
 
     /// <summary>回退路径：GitHub API。可能被未认证配额限流（403）。</summary>

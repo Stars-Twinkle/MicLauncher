@@ -52,7 +52,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             ThreadsBox.Value = Math.Clamp(s.DownloadThreads, 4, 64);
             SourceCombo.SelectedIndex = s.DownloadSource == "BMCLAPI" ? 1 : 0;
 
-            var updateTag = s.UpdateSource == "Mirror" ? "Mirror" : "GitHub";
+            var updateTag = s.UpdateSource is "Mirror" or "Official" ? s.UpdateSource : "GitHub";
             UpdateSourceCombo.SelectedItem = UpdateSourceCombo.Items.OfType<ComboBoxItem>()
                 .FirstOrDefault(x => (string?)x.Tag == updateTag);
             UpdateMirrorBox.Text = s.UpdateMirror;
