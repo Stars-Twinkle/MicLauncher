@@ -2,8 +2,11 @@ using System.Text.Json;
 
 namespace MicLauncher.Services;
 
-/// <summary>发布资产（安装包 / 便携包）。</summary>
-public sealed record UpdateAsset(string Name, string Url, long Size);
+/// <summary>
+/// 发布资产（安装包 / 便携包）。
+/// <paramref name="AltUrls"/> 是备用下载地址（官网更新源下 = GitHub → GitHub 加速），下载失败会按顺序尝试。
+/// </summary>
+public sealed record UpdateAsset(string Name, string Url, long Size, IReadOnlyList<string>? AltUrls = null);
 
 /// <summary>一次可用的更新信息。</summary>
 public sealed record UpdateInfo(string Version, string Tag, string Notes, string PageUrl, IReadOnlyList<UpdateAsset> Assets)
@@ -77,10 +80,31 @@ public sealed class UpdateService
     /// </summary>
     public async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
     {
-        // 官网更新通道：直接查 miclauncher.cn 的 /api/latest.php，不依赖 GitHub。
+        // 官网更新通道：直接查 miclauncher.cn 的 /api/latest.php。
+        // 失败时自动回退 GitHub（官方 → 镜像加速）—— 三种来源互为主备。
         if (UseOfficial)
-            return await CheckViaOfficialAsync(ct).ConfigureAwait(false);
+        {
+            try
+            {
+                return await CheckViaOfficialAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("官网更新通道失败，回退 GitHub", ex);
+                return await CheckViaGitHubFallbackAsync(ct).ConfigureAwait(false);
+            }
+        }
 
+        return await CheckViaGitHubAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>GitHub 更新通道（官方；按当前设置也可先试镜像）。</summary>
+    private async Task<UpdateInfo?> CheckViaGitHubAsync(CancellationToken ct)
+    {
         var tag = await ResolveLatestTagAsync(ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(tag))
         {
@@ -93,13 +117,42 @@ public sealed class UpdateService
         return await CheckViaApiAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>官网源失败时的兜底：GitHub 官方 + 镜像加速都试一遍。</summary>
+    private async Task<UpdateInfo?> CheckViaGitHubFallbackAsync(CancellationToken ct)
+    {
+        try
+        {
+            var tag = await ResolveLatestTagAsync(ct, includeMirror: true).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(tag))
+            {
+                var version = tag.TrimStart('v', 'V');
+                if (!IsNewer(version)) return null;
+                var info = await BuildInfoFromTagAsync(tag, version, ct).ConfigureAwait(false);
+                if (info is not null) return info;
+            }
+
+            return await CheckViaApiAsync(ct, includeMirror: true).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("GitHub 回退通道也失败", ex);
+            throw new InvalidOperationException(
+                "官网与 GitHub 更新通道都无法连接，请检查网络后重试。\n" + ex.Message, ex);
+        }
+    }
+
     /// <summary>用 releases/latest 的 302 Location 解析最新 tag；不占 API 配额。</summary>
-    private async Task<string?> ResolveLatestTagAsync(CancellationToken ct)
+    private async Task<string?> ResolveLatestTagAsync(CancellationToken ct, bool? includeMirror = null)
     {
         var official = $"https://github.com/{Owner}/{Repo}/releases/latest";
         // 镜像优先（与设置页说明一致），官方兜底。
         var candidates = new List<string>();
-        if (UseMirror && MirrorPrefix.Length > 0) candidates.Add(MirrorPrefix + official);
+        var useMirror = includeMirror ?? UseMirror;
+        if (useMirror && MirrorPrefix.Length > 0) candidates.Add(MirrorPrefix + official);
         candidates.Add(official);
 
         foreach (var url in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -216,7 +269,27 @@ public sealed class UpdateService
                 var name = item.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
                 var url = item.TryGetProperty("url", out var urlEl) ? urlEl.GetString() ?? "" : "";
                 var size = item.TryGetProperty("size", out var sizeEl) && sizeEl.TryGetInt64(out var value) ? value : 0;
-                if (name.Length > 0 && url.Length > 0) assets.Add(new UpdateAsset(name, url, size));
+
+                // 多源下载：urls = [{ id, label, url }]（官方 / GitHub / GitHub 加速）。
+                var alt = new List<string>();
+                if (item.TryGetProperty("urls", out var urlsEl) && urlsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var source in urlsEl.EnumerateArray())
+                    {
+                        var candidate = source.ValueKind == JsonValueKind.String
+                            ? source.GetString()
+                            : source.TryGetProperty("url", out var sourceUrl) ? sourceUrl.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(candidate) &&
+                            !string.Equals(candidate, url, StringComparison.OrdinalIgnoreCase) &&
+                            !alt.Contains(candidate!, StringComparer.OrdinalIgnoreCase))
+                        {
+                            alt.Add(candidate!);
+                        }
+                    }
+                }
+
+                if (name.Length > 0 && url.Length > 0)
+                    assets.Add(new UpdateAsset(name, url, size, alt.Count > 0 ? alt : null));
             }
         }
 
@@ -224,10 +297,11 @@ public sealed class UpdateService
     }
 
     /// <summary>回退路径：GitHub API。可能被未认证配额限流（403）。</summary>
-    private async Task<UpdateInfo?> CheckViaApiAsync(CancellationToken ct)
+    private async Task<UpdateInfo?> CheckViaApiAsync(CancellationToken ct, bool? includeMirror = null)
     {
         var urls = new List<string>();
-        if (UseMirror) urls.Add(Map(LatestApi));
+        var useMirror = includeMirror ?? UseMirror;
+        if (useMirror && MirrorPrefix.Length > 0) urls.Add(MirrorPrefix + LatestApi);
         urls.Add(LatestApi);
 
         Exception? last = null;
@@ -284,6 +358,8 @@ public sealed class UpdateService
         var candidates = new List<string>();
         if (UseMirror && MirrorPrefix.Length > 0) candidates.Add(MirrorPrefix + asset.Url);
         candidates.Add(asset.Url);
+        // 官网更新源：官方（官网）→ GitHub → GitHub 加速，全部失败才报错。
+        if (asset.AltUrls is { Count: > 0 }) candidates.AddRange(asset.AltUrls);
 
         Exception? last = null;
         foreach (var url in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
