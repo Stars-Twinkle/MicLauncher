@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace MicLauncher.Services;
@@ -6,7 +7,7 @@ namespace MicLauncher.Services;
 /// 发布资产（安装包 / 便携包）。
 /// <paramref name="AltUrls"/> 是备用下载地址（官网更新源下 = GitHub → GitHub 加速），下载失败会按顺序尝试。
 /// </summary>
-public sealed record UpdateAsset(string Name, string Url, long Size, IReadOnlyList<string>? AltUrls = null);
+public sealed record UpdateAsset(string Name, string Url, long Size, IReadOnlyList<string>? AltUrls = null, string? Sha256 = null);
 
 /// <summary>一次可用的更新信息。</summary>
 public sealed record UpdateInfo(string Version, string Tag, string Notes, string PageUrl, IReadOnlyList<UpdateAsset> Assets)
@@ -269,6 +270,7 @@ public sealed class UpdateService
                 var name = item.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
                 var url = item.TryGetProperty("url", out var urlEl) ? urlEl.GetString() ?? "" : "";
                 var size = item.TryGetProperty("size", out var sizeEl) && sizeEl.TryGetInt64(out var value) ? value : 0;
+                var sha256 = item.TryGetProperty("sha256", out var shaEl) ? shaEl.GetString() ?? "" : "";
 
                 // 多源下载：urls = [{ id, label, url }]（官方 / GitHub / GitHub 加速）。
                 var alt = new List<string>();
@@ -289,7 +291,8 @@ public sealed class UpdateService
                 }
 
                 if (name.Length > 0 && url.Length > 0)
-                    assets.Add(new UpdateAsset(name, url, size, alt.Count > 0 ? alt : null));
+                    assets.Add(new UpdateAsset(name, url, size, alt.Count > 0 ? alt : null,
+                        string.IsNullOrWhiteSpace(sha256) ? null : sha256));
             }
         }
 
@@ -347,8 +350,13 @@ public sealed class UpdateService
 
         if (File.Exists(target) && asset.Size > 0 && new FileInfo(target).Length == asset.Size)
         {
-            Log.Info($"更新包已存在，直接使用：{target}");
-            return target;
+            if (string.IsNullOrWhiteSpace(asset.Sha256) || VerifySha256(target, asset.Sha256))
+            {
+                Log.Info($"更新包已存在，直接使用：{target}");
+                return target;
+            }
+            Log.Warn("已下载的更新包 SHA-256 不匹配，删除后重新下载。");
+            try { File.Delete(target); } catch { }
         }
 
         var total = asset.Size;
@@ -380,6 +388,14 @@ public sealed class UpdateService
                         BytesTotal = total
                     });
                 }, ct, total).ConfigureAwait(false);
+
+                // 完整性校验：官网 API / GitHub API 提供了 sha256 时，下载完必须匹配；
+                // 不匹配就删掉并换下一个源（防下载源被篡改 / 文件损坏）。
+                if (!string.IsNullOrWhiteSpace(asset.Sha256) && !VerifySha256(target, asset.Sha256))
+                {
+                    try { File.Delete(target); } catch { }
+                    throw new IOException("SHA-256 校验失败，已删除下载的文件");
+                }
 
                 last = null;
                 break;
@@ -439,11 +455,33 @@ public sealed class UpdateService
                 var name = item.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
                 var url = item.TryGetProperty("browser_download_url", out var urlEl) ? urlEl.GetString() ?? "" : "";
                 var size = item.TryGetProperty("size", out var sizeEl) && sizeEl.TryGetInt64(out var value) ? value : 0;
-                if (name.Length > 0 && url.Length > 0) assets.Add(new UpdateAsset(name, url, size));
+                // GitHub API 的 digest 形如 "sha256:<hex>"。
+                var digest = item.TryGetProperty("digest", out var digestEl) ? digestEl.GetString() ?? "" : "";
+                var sha256 = digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                    ? digest.Substring("sha256:".Length).Trim()
+                    : null;
+                if (name.Length > 0 && url.Length > 0)
+                    assets.Add(new UpdateAsset(name, url, size, null, string.IsNullOrWhiteSpace(sha256) ? null : sha256));
             }
         }
 
         return new UpdateInfo(version, tag, notes, page, assets);
+    }
+
+    /// <summary>核对文件的 SHA-256（流式，不整读进内存）。</summary>
+    private static bool VerifySha256(string path, string expected)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var actual = Convert.ToHexString(SHA256.HashData(stream));
+            return actual.Equals(expected.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"计算 SHA-256 失败：{path}", ex);
+            return false;
+        }
     }
 
     private static bool IsNewer(string remote)
