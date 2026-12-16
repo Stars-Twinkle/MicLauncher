@@ -24,6 +24,12 @@ public sealed class AppSettings
     public bool ShowSnapshots { get; set; } = false;
     public string SelectedAccountId { get; set; } = "";
     public string SelectedVersionId { get; set; } = "";
+
+    /// <summary>MicLauncher 账号（auth.miclauncher.cn）登录邮箱。</summary>
+    public string MiclauncherEmail { get; set; } = "";
+
+    /// <summary>MicLauncher 账号登录会话 cookie（DPAPI 加密后的 ml_sess 值，不是明文）。</summary>
+    public string MiclauncherSession { get; set; } = "";
     public Dictionary<string, DateTime> LastPlayed { get; set; } = new();
     public List<Account> Accounts { get; set; } = new();
     public List<string> FavoriteVersions { get; set; } = new();

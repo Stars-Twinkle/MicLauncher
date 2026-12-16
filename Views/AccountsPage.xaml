@@ -90,6 +90,32 @@
                 </Border>
             </Grid>
 
+            <Border Style="{StaticResource CardStyle}" Padding="18,16" Margin="0,16,0,0">
+                <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="9">
+                        <FontIcon Glyph="&#xE77B;" FontSize="15"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="MicLauncher 账号" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="MlStatusText" Text="未登录" FontSize="11" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"
+                               Text="用邮箱 + 密码登录 miclauncher.cn 账号（auth.miclauncher.cn）。启动器直接与账号站通信，全程不打开浏览器；登录会话使用 Windows DPAPI 加密后仅保存在本机。"/>
+                    <StackPanel x:Name="MlLoginPanel" Orientation="Horizontal" Spacing="8">
+                        <TextBox x:Name="MlEmailBox" PlaceholderText="邮箱" Width="230" FontSize="12"/>
+                        <PasswordBox x:Name="MlPasswordBox" PlaceholderText="密码" Width="180" FontSize="12"
+                                     KeyDown="MlPasswordBox_KeyDown"/>
+                        <Button x:Name="MlLoginButton" Content="登录" Click="MlLogin_Click"
+                                Style="{StaticResource AccentButtonStyle}" Height="32" Padding="18,0"/>
+                    </StackPanel>
+                    <StackPanel x:Name="MlLoggedPanel" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
+                        <TextBlock x:Name="MlLoggedEmail" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button x:Name="MlLogoutButton" Content="退出登录" Click="MlLogout_Click" Height="32" Padding="14,0"/>
+                    </StackPanel>
+                    <TextBlock x:Name="MlMessage" FontSize="11.5" TextWrapping="Wrap" Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
+
             <Grid Margin="0,24,0,10">
                 <TextBlock Text="账户列表" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
                 <TextBlock x:Name="AccountCount" Text="0 个账户" FontSize="11"

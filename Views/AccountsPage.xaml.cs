@@ -22,16 +22,31 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     private bool _loggingIn;
     private CancellationTokenSource? _loginCts;
     private bool _loginCompleted;
+    private bool _mlAuthBusy;
 
     public AccountsPage()
     {
         InitializeComponent();
     }
 
-    public Task OnShownAsync()
+    public async Task OnShownAsync()
     {
         RebuildAccounts();
-        return Task.CompletedTask;
+        RefreshMlAccount();
+        if (_state.MlAuth.HasSession)
+        {
+            var (ok, _) = await _state.MlAuth.ValidateAsync();
+            if (ok)
+            {
+                RefreshMlAccount();
+            }
+            else if (!_state.MlAuth.HasSession)
+            {
+                // 会话失效（401）→ 本地已被清掉
+                RefreshMlAccount();
+                ShowMlMessage("登录已过期，请重新登录。", false);
+            }
+        }
     }
 
     private void RebuildAccounts()
@@ -469,6 +484,105 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             OpenUrl("https://azure.microsoft.com/free/");
         if (result != ContentDialogResult.None)
             await _shell.NavigateToAsync("settings");
+    }
+
+    // ---------------- MicLauncher 账号（auth.miclauncher.cn，直连不打开浏览器） ----------------
+
+    private void RefreshMlAccount()
+    {
+        var signedIn = _state.MlAuth.IsSignedIn;
+        MlLoginPanel.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
+        MlLoggedPanel.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+        MlStatusText.Text = signedIn ? "已登录" : "未登录";
+        MlLoggedEmail.Text = signedIn ? _state.MlAuth.Email : "";
+    }
+
+    private void ShowMlMessage(string text, bool ok)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            MlMessage.Visibility = Visibility.Collapsed;
+            MlMessage.Text = "";
+            return;
+        }
+        MlMessage.Text = text;
+        MlMessage.Foreground = new SolidColorBrush(ok
+            ? ColorHelper.FromArgb(255, 0x8F, 0xE0, 0x9B)
+            : ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD));
+        MlMessage.Visibility = Visibility.Visible;
+    }
+
+    private void MlLogin_Click(object sender, RoutedEventArgs e) => _ = DoMlLoginAsync();
+
+    private void MlPasswordBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter) _ = DoMlLoginAsync();
+    }
+
+    private async Task DoMlLoginAsync()
+    {
+        if (_mlAuthBusy) return;
+        var email = MlEmailBox.Text.Trim();
+        var password = MlPasswordBox.Password;
+        if (email.Length == 0 || password.Length == 0)
+        {
+            ShowMlMessage("请填写邮箱和密码。", false);
+            return;
+        }
+
+        _mlAuthBusy = true;
+        MlLoginButton.IsEnabled = false;
+        ShowMlMessage("正在登录…", true);
+        try
+        {
+            var result = await _state.MlAuth.LoginAsync(email, password);
+            if (result.Ok)
+            {
+                MlPasswordBox.Password = "";
+                ShowMlMessage("", true);
+                RefreshMlAccount();
+                _shell.Toast("MicLauncher 账号登录成功", result.Email, ToastKind.Success);
+            }
+            else
+            {
+                ShowMlMessage(result.Error ?? "登录失败，请稍后再试。", false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("MicLauncher 账号登录失败", ex);
+            ShowMlMessage("无法连接账号服务器（auth.miclauncher.cn），请检查网络后重试。", false);
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlLoginButton.IsEnabled = true;
+        }
+    }
+
+    private async void MlLogout_Click(object sender, RoutedEventArgs e)
+    {
+        if (_mlAuthBusy) return;
+        _mlAuthBusy = true;
+        MlLogoutButton.IsEnabled = false;
+        try
+        {
+            await _state.MlAuth.LogoutAsync();
+            ShowMlMessage("已退出 MicLauncher 账号。", true);
+            RefreshMlAccount();
+            _shell.Toast("已退出 MicLauncher 账号", "", ToastKind.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("退出 MicLauncher 账号失败", ex);
+            ShowMlMessage("退出登录时网络出错，已清除本机登录状态。", true);
+            RefreshMlAccount();
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlLogoutButton.IsEnabled = true;
+        }
     }
 
     private void OpenUrl(string? url)

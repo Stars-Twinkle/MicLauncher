@@ -17,6 +17,14 @@ public sealed class AppState : INotifyPropertyChanged
     public LaunchService Launcher { get; private set; } = null!;
     public SkinService Skins { get; } = new();
 
+    /// <summary>MicLauncher 账号（auth.miclauncher.cn）登录服务（不经过浏览器）。</summary>
+    public MiclauncherAuthService MlAuth { get; }
+
+    public AppState()
+    {
+        MlAuth = new MiclauncherAuthService(this);
+    }
+
     /// <summary>下载 / 安装 / 启动任务列表，绑定在「下载游戏」页。</summary>
     public TaskCenter Tasks { get; } = new();
 
