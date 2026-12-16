@@ -18,6 +18,9 @@ public sealed class MiclauncherAuthService
     public const string AuthBaseUrl = "https://auth.miclauncher.cn";
     private const string CookieName = "ml_sess";
 
+    /// <summary>auth API 访问密钥（X-ML-Key）：只有 MicLauncher 启动器与 www 后端持有；Base64 存放避免明文散落。</summary>
+    private static readonly string ApiKey = Encoding.UTF8.GetString(Convert.FromBase64String("YmYzZGQ3NzdkMDI4MTJiZmIzZDJjMWYxYmUwZDhhNWIwYzgzMWZkMDM5ZTIzZDBlZmZmNDllM2UyM2Y4Zjc4ZQ=="));
+
     private readonly AppState _state;
 
     public MiclauncherAuthService(AppState state)
@@ -49,6 +52,7 @@ public sealed class MiclauncherAuthService
         {
             Content = new StringContent(payload, Encoding.UTF8, "application/json")
         };
+        request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
         using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
@@ -112,6 +116,7 @@ public sealed class MiclauncherAuthService
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, AuthBaseUrl + "/api/me.php");
+            request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
             request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
             using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -187,6 +192,7 @@ public sealed class MiclauncherAuthService
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
+        request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
         request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
         using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -232,6 +238,7 @@ public sealed class MiclauncherAuthService
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, AuthBaseUrl + "/api/logout.php");
+                request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
                 request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
                 using var _ = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
             }

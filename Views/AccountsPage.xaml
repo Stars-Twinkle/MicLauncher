@@ -18,7 +18,7 @@
             <Grid Margin="0,20,0,0" ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="330"/>
+                    <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
                 <Border Height="192" CornerRadius="12" BorderThickness="1"
@@ -66,65 +66,62 @@
                     </Grid>
                 </Border>
 
-                <Border Grid.Column="1" Height="192" Style="{StaticResource CardStyle}" Padding="18,16">
-                    <Grid>
+                <Border Grid.Column="1" Height="192" CornerRadius="12" BorderThickness="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Color="#FF163B26" Offset="0"/>
+                            <GradientStop Color="#FF14321F" Offset="0.55"/>
+                            <GradientStop Color="#FF1E2E24" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
+                    <Grid Margin="20,16">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="9">
-                            <FontIcon Glyph="&#xE77B;" FontSize="15"
-                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <TextBlock Text="离线账户" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+                            <PersonPicture x:Name="MlAvatar" Width="26" Height="26" DisplayName="M"/>
+                            <TextBlock Text="MicLauncher 账号" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="#E6FFFFFF" VerticalAlignment="Center"/>
                         </StackPanel>
-                        <TextBlock Grid.Row="1" Text="用于单人游戏与离线服务器，不会上传任何凭据。"
-                                   Style="{StaticResource MutedTextStyle}" Margin="0,8,0,8" VerticalAlignment="Top"/>
-                        <StackPanel Grid.Row="2" Spacing="8">
-                            <TextBox x:Name="OfflineNameBox" PlaceholderText="输入玩家名称（3–16 位）" FontSize="12"
-                                     MaxLength="16" TextChanged="OfflineNameBox_TextChanged" KeyDown="OfflineNameBox_KeyDown"/>
-                            <Button x:Name="AddOfflineButton" Content="添加离线账户" HorizontalAlignment="Stretch"
-                                    Click="AddOffline_Click" IsEnabled="False" Height="32"/>
+                        <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="5">
+                            <TextBlock x:Name="MlCardTitle" Text="登录 MicLauncher 账号" FontSize="20" FontWeight="SemiBold"
+                                       Foreground="White" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="MlCardSubtitle" Text="用邮箱 + 密码登录 miclauncher.cn 账号，不打开浏览器。"
+                                       FontSize="11.5" Foreground="#BFFFFFFF" TextWrapping="Wrap" MaxWidth="300"/>
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="MlPrimaryButton" Style="{StaticResource AccentButtonStyle}"
+                                    Height="36" Padding="18,0" Click="MlPrimary_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE77B;" FontSize="12"/>
+                                    <TextBlock x:Name="MlPrimaryButtonText" Text="登录 MicLauncher 账号" FontSize="12" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
                     </Grid>
                 </Border>
             </Grid>
 
-            <Border Style="{StaticResource CardStyle}" Padding="18,16" Margin="0,16,0,0">
-                <StackPanel Spacing="8">
-                    <StackPanel Orientation="Horizontal" Spacing="9">
-                        <FontIcon Glyph="&#xE77B;" FontSize="15"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                        <TextBlock Text="MicLauncher 账号" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="MlStatusText" Text="未登录" FontSize="11" VerticalAlignment="Center"
-                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+            <Border Style="{StaticResource CardStyle}" Padding="18,14" Margin="0,12,0,0">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="300"/>
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE77B;" FontSize="15" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Top" Margin="0,2,0,0"/>
+                    <StackPanel Grid.Column="1" Spacing="4">
+                        <TextBlock Text="离线账户" FontSize="12.5" FontWeight="SemiBold"/>
+                        <TextBlock Text="用于单人游戏与离线服务器，不会上传任何凭据。" Style="{StaticResource MutedTextStyle}" FontSize="11.5"/>
                     </StackPanel>
-                    <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"
-                               Text="用邮箱 + 密码登录 miclauncher.cn 账号（auth.miclauncher.cn）。启动器直接与账号站通信，全程不打开浏览器；登录会话使用 Windows DPAPI 加密后仅保存在本机。"/>
-                    <StackPanel x:Name="MlLoginPanel" Orientation="Horizontal" Spacing="8">
-                        <TextBox x:Name="MlEmailBox" PlaceholderText="邮箱" Width="230" FontSize="12"/>
-                        <PasswordBox x:Name="MlPasswordBox" PlaceholderText="密码" Width="180" FontSize="12"
-                                     KeyDown="MlPasswordBox_KeyDown"/>
-                        <Button x:Name="MlLoginButton" Content="登录" Click="MlLogin_Click"
-                                Style="{StaticResource AccentButtonStyle}" Height="32" Padding="18,0"/>
+                    <StackPanel Grid.Column="2" Spacing="6">
+                        <TextBox x:Name="OfflineNameBox" PlaceholderText="输入玩家名称（3–16 位）" FontSize="12" MaxLength="16" TextChanged="OfflineNameBox_TextChanged" KeyDown="OfflineNameBox_KeyDown"/>
+                        <Button x:Name="AddOfflineButton" Content="添加离线账户" HorizontalAlignment="Stretch" Click="AddOffline_Click" IsEnabled="False" Height="32"/>
                     </StackPanel>
-                    <StackPanel x:Name="MlLoggedPanel" Spacing="10" Visibility="Collapsed">
-                        <StackPanel Orientation="Horizontal" Spacing="10">
-                            <PersonPicture x:Name="MlAvatar" Width="44" Height="44"/>
-                            <StackPanel VerticalAlignment="Center" Spacing="2">
-                                <TextBlock x:Name="MlLoggedName" FontSize="13" FontWeight="SemiBold"/>
-                                <TextBlock x:Name="MlLoggedEmail" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            </StackPanel>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <TextBox x:Name="MlNickBox" PlaceholderText="昵称（1–24 个字符）" Width="200" FontSize="12" MaxLength="24"/>
-                            <Button x:Name="MlNickSaveButton" Content="保存昵称" Click="MlNickSave_Click" Height="32" Padding="14,0"/>
-                            <Button x:Name="MlAvatarButton" Content="更换头像" Click="MlAvatar_Click" Height="32" Padding="14,0"/>
-                            <Button x:Name="MlLogoutButton" Content="退出登录" Click="MlLogout_Click" Height="32" Padding="14,0"/>
-                        </StackPanel>
-                    </StackPanel>
-                    <TextBlock x:Name="MlMessage" FontSize="11.5" TextWrapping="Wrap" Visibility="Collapsed"/>
-                </StackPanel>
+                </Grid>
             </Border>
 
             <Grid Margin="0,24,0,10">
