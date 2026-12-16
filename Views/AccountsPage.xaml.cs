@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using MicLauncher.Models;
 using MicLauncher.Services;
 using Windows.ApplicationModel.DataTransfer;
@@ -494,7 +495,31 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
         MlLoginPanel.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
         MlLoggedPanel.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
         MlStatusText.Text = signedIn ? "已登录" : "未登录";
-        MlLoggedEmail.Text = signedIn ? _state.MlAuth.Email : "";
+        if (!signedIn)
+        {
+            MlAvatar.DisplayName = "";
+            MlAvatar.ProfilePicture = null;
+            MlLoggedName.Text = "";
+            MlLoggedEmail.Text = "";
+            MlNickBox.Text = "";
+            return;
+        }
+
+        var displayName = _state.MlAuth.DisplayName;
+        var email = _state.MlAuth.Email;
+        MlAvatar.DisplayName = displayName.Length > 0 ? displayName : email;
+        try
+        {
+            var url = _state.MlAuth.AvatarUrl;
+            MlAvatar.ProfilePicture = string.IsNullOrEmpty(url) ? null : new BitmapImage(new Uri(url));
+        }
+        catch
+        {
+            MlAvatar.ProfilePicture = null;
+        }
+        MlLoggedName.Text = displayName.Length > 0 ? displayName : "未设置昵称";
+        MlLoggedEmail.Text = email;
+        MlNickBox.Text = displayName;
     }
 
     private void ShowMlMessage(string text, bool ok)
@@ -585,6 +610,109 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
         }
     }
 
+    private void MlNickSave_Click(object sender, RoutedEventArgs e) => _ = DoMlSaveNicknameAsync();
+
+    private void MlAvatar_Click(object sender, RoutedEventArgs e) => _ = DoMlChangeAvatarAsync();
+
+    private async Task DoMlSaveNicknameAsync()
+    {
+        if (_mlAuthBusy) return;
+        var name = MlNickBox.Text.Trim();
+        if (name.Length < 1 || name.Length > 24)
+        {
+            ShowMlMessage("昵称长度需为 1–24 个字符。", false);
+            return;
+        }
+
+        _mlAuthBusy = true;
+        MlNickSaveButton.IsEnabled = false;
+        ShowMlMessage("正在保存昵称…", true);
+        try
+        {
+            var result = await _state.MlAuth.UpdateProfileAsync(displayName: name);
+            if (result.Ok)
+            {
+                ShowMlMessage("", true);
+                RefreshMlAccount();
+                _shell.Toast("昵称已更新", name, ToastKind.Success);
+            }
+            else
+            {
+                ShowMlMessage(result.Error ?? "昵称保存失败，请稍后再试。", false);
+                if (!_state.MlAuth.HasSession) RefreshMlAccount();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("保存 MicLauncher 昵称失败", ex);
+            ShowMlMessage("无法连接账号服务器（auth.miclauncher.cn），请检查网络后重试。", false);
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlNickSaveButton.IsEnabled = true;
+        }
+    }
+
+    private async Task DoMlChangeAvatarAsync()
+    {
+        if (_mlAuthBusy) return;
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+        picker.FileTypeFilter.Add(".png");
+        picker.FileTypeFilter.Add(".jpg");
+        picker.FileTypeFilter.Add(".jpeg");
+        picker.FileTypeFilter.Add(".webp");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_shell));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+
+        byte[] bytes;
+        try
+        {
+            var info = new FileInfo(file.Path);
+            if (info.Length > 2 * 1024 * 1024)
+            {
+                ShowMlMessage("头像文件太大（最大 2 MB）。", false);
+                return;
+            }
+            bytes = await File.ReadAllBytesAsync(file.Path);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取头像文件失败", ex);
+            ShowMlMessage("无法读取这张图片，请换一张试试。", false);
+            return;
+        }
+
+        _mlAuthBusy = true;
+        MlAvatarButton.IsEnabled = false;
+        ShowMlMessage("正在上传头像…", true);
+        try
+        {
+            var result = await _state.MlAuth.UpdateProfileAsync(avatarBytes: bytes);
+            if (result.Ok)
+            {
+                ShowMlMessage("", true);
+                RefreshMlAccount();
+                _shell.Toast("头像已更新", "", ToastKind.Success);
+            }
+            else
+            {
+                ShowMlMessage(result.Error ?? "头像上传失败，请稍后再试。", false);
+                if (!_state.MlAuth.HasSession) RefreshMlAccount();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("上传 MicLauncher 头像失败", ex);
+            ShowMlMessage("无法连接账号服务器（auth.miclauncher.cn），请检查网络后重试。", false);
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlAvatarButton.IsEnabled = true;
+        }
+    }
     private void OpenUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return;

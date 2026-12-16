@@ -5,11 +5,12 @@ using System.Text.Json;
 namespace MicLauncher.Services;
 
 /// <summary>
-/// MicLauncher 账号（auth.miclauncher.cn）登录。
+/// MicLauncher 账号（auth.miclauncher.cn）登录与账号资料。
 /// 启动器直接与账号站通信（HTTPS JSON API），全程不打开浏览器：
-///   POST /api/login.php   {email,password} → {ok,user} + Set-Cookie: ml_sess=…（.miclauncher.cn 共享会话）
-///   GET  /api/me.php      Cookie: ml_sess=… → {ok,user}
-///   POST /api/logout.php  Cookie: ml_sess=… → {ok}
+///   POST /api/login.php    {email,password} → {ok,user} + Set-Cookie: ml_sess=…（.miclauncher.cn 共享会话）
+///   GET  /api/me.php       Cookie: ml_sess=… → {ok,user}
+///   POST /api/profile.php  Cookie: ml_sess=… {display_name, avatar_base64} → 改昵称 / 换头像
+///   POST /api/logout.php   Cookie: ml_sess=… → {ok}
 /// 会话 cookie 经 Windows DPAPI 加密后保存在本机 config.json（不落明文）。
 /// </summary>
 public sealed class MiclauncherAuthService
@@ -27,13 +28,19 @@ public sealed class MiclauncherAuthService
     /// <summary>已登录的邮箱（本地保存）。</summary>
     public string Email => _state.Settings.MiclauncherEmail;
 
+    /// <summary>账号昵称（缓存自 API；可能为空 = 未设置）。</summary>
+    public string DisplayName => _state.Settings.MiclauncherDisplayName;
+
+    /// <summary>头像地址（https://auth.miclauncher.cn/uploads/avatars/…，缓存自 API；可能为空）。</summary>
+    public string AvatarUrl => _state.Settings.MiclauncherAvatarUrl;
+
     public bool HasSession => !string.IsNullOrEmpty(_state.Settings.MiclauncherSession);
 
     public bool IsSignedIn => HasSession && !string.IsNullOrEmpty(Email);
 
     public sealed record LoginResult(bool Ok, string Email, string? Error);
 
-    /// <summary>邮箱 + 密码登录。成功后把会话 cookie 加密存本地。</summary>
+    /// <summary>邮箱 + 密码登录。成功后把会话 cookie 加密存本地，并缓存昵称/头像。</summary>
     public async Task<LoginResult> LoginAsync(string email, string password, CancellationToken ct = default)
     {
         var normalized = (email ?? "").Trim().ToLowerInvariant();
@@ -47,15 +54,20 @@ public sealed class MiclauncherAuthService
 
         var ok = false;
         var userEmail = "";
+        var displayName = "";
+        var avatarUrl = "";
         string? error = null;
         try
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True) ok = true;
-            if (root.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object &&
-                u.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String)
-                userEmail = em.GetString() ?? "";
+            if (root.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object)
+            {
+                if (u.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String) userEmail = em.GetString() ?? "";
+                if (u.TryGetProperty("display_name", out var dn) && dn.ValueKind == JsonValueKind.String) displayName = dn.GetString() ?? "";
+                if (u.TryGetProperty("avatar_url", out var av) && av.ValueKind == JsonValueKind.String) avatarUrl = av.GetString() ?? "";
+            }
             if (root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String)
                 error = eEl.GetString();
         }
@@ -78,13 +90,15 @@ public sealed class MiclauncherAuthService
 
         if (userEmail.Length == 0) userEmail = normalized;
         _state.Settings.MiclauncherEmail = userEmail;
+        _state.Settings.MiclauncherDisplayName = displayName;
+        _state.Settings.MiclauncherAvatarUrl = avatarUrl;
         _state.Settings.MiclauncherSession = SecretProtector.Protect(cookie);
         _state.Config.Save();
         Log.Info($"MicLauncher 账号登录成功：{userEmail}");
         return new LoginResult(true, userEmail, null);
     }
 
-    /// <summary>用本地保存的会话 cookie 调 /api/me.php 校验是否仍有效；401 会清本地会话。</summary>
+    /// <summary>用本地保存的会话 cookie 调 /api/me.php 校验是否仍有效，并刷新昵称/头像；401 会清本地会话。</summary>
     public async Task<(bool Ok, string Email)> ValidateAsync(CancellationToken ct = default)
     {
         if (!HasSession) return (false, "");
@@ -108,18 +122,19 @@ public sealed class MiclauncherAuthService
                 {
                     using var doc = JsonDocument.Parse(body);
                     var root = doc.RootElement;
-                    if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
+                    if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True &&
+                        root.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object)
                     {
-                        var em = _state.Settings.MiclauncherEmail;
-                        if (root.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object &&
-                            u.TryGetProperty("email", out var emEl) && emEl.ValueKind == JsonValueKind.String)
-                            em = emEl.GetString() ?? em;
-                        if (!string.Equals(em, _state.Settings.MiclauncherEmail, StringComparison.Ordinal))
-                        {
-                            _state.Settings.MiclauncherEmail = em;
+                        var before = (_state.Settings.MiclauncherEmail, _state.Settings.MiclauncherDisplayName, _state.Settings.MiclauncherAvatarUrl);
+                        if (u.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String)
+                            _state.Settings.MiclauncherEmail = em.GetString() ?? _state.Settings.MiclauncherEmail;
+                        if (u.TryGetProperty("display_name", out var dn) && dn.ValueKind == JsonValueKind.String)
+                            _state.Settings.MiclauncherDisplayName = dn.GetString() ?? "";
+                        if (u.TryGetProperty("avatar_url", out var av) && av.ValueKind == JsonValueKind.String)
+                            _state.Settings.MiclauncherAvatarUrl = av.GetString() ?? "";
+                        if (before != (_state.Settings.MiclauncherEmail, _state.Settings.MiclauncherDisplayName, _state.Settings.MiclauncherAvatarUrl))
                             _state.Config.Save();
-                        }
-                        return (true, em);
+                        return (true, _state.Settings.MiclauncherEmail);
                     }
                 }
                 catch (JsonException)
@@ -142,7 +157,73 @@ public sealed class MiclauncherAuthService
         }
     }
 
-    /// <summary>退出登录：通知 auth 站注销会话，再清本机保存的 cookie。</summary>
+    /// <summary>
+    /// 修改账号资料：昵称和/或头像（POST /api/profile.php，需已登录）。
+    /// avatarBytes 为图片原始字节（PNG/JPG/WebP，≤2MB），会转成 data URL 上传，服务端裁成 256×256。
+    /// </summary>
+    public async Task<LoginResult> UpdateProfileAsync(string? displayName = null, byte[]? avatarBytes = null, CancellationToken ct = default)
+    {
+        if (!HasSession) return new LoginResult(false, "", "尚未登录 MicLauncher 账号。");
+        var cookie = SecretProtector.Unprotect(_state.Settings.MiclauncherSession);
+        if (string.IsNullOrEmpty(cookie))
+        {
+            ClearLocal();
+            return new LoginResult(false, "", "登录已过期，请重新登录。");
+        }
+
+        var payload = new Dictionary<string, object>();
+        if (displayName != null) payload["display_name"] = displayName.Trim();
+        if (avatarBytes is { Length: > 0 })
+        {
+            var mime = "image/png";
+            if (avatarBytes.Length > 4 && avatarBytes[0] == 0xFF && avatarBytes[1] == 0xD8) mime = "image/jpeg";
+            else if (avatarBytes.Length > 12 && avatarBytes[0] == (byte)'R' && avatarBytes[1] == (byte)'I' && avatarBytes[2] == (byte)'F' && avatarBytes[3] == (byte)'F') mime = "image/webp";
+            payload["avatar_base64"] = "data:" + mime + ";base64," + Convert.ToBase64String(avatarBytes);
+        }
+        if (payload.Count == 0) return new LoginResult(true, Email, null);
+
+        var json = JsonSerializer.Serialize(payload);
+        using var request = new HttpRequestMessage(HttpMethod.Post, AuthBaseUrl + "/api/profile.php")
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
+        using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+        string? error = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True &&
+                root.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object)
+            {
+                if (u.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String)
+                    _state.Settings.MiclauncherEmail = em.GetString() ?? _state.Settings.MiclauncherEmail;
+                if (u.TryGetProperty("display_name", out var dn) && dn.ValueKind == JsonValueKind.String)
+                    _state.Settings.MiclauncherDisplayName = dn.GetString() ?? "";
+                if (u.TryGetProperty("avatar_url", out var av) && av.ValueKind == JsonValueKind.String)
+                    _state.Settings.MiclauncherAvatarUrl = av.GetString() ?? "";
+                _state.Config.Save();
+                return new LoginResult(true, Email, null);
+            }
+            if (root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String)
+                error = eEl.GetString();
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                ClearLocal();
+                error ??= "登录已过期，请重新登录。";
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return new LoginResult(false, "", string.IsNullOrWhiteSpace(error) ? $"修改失败（HTTP {(int)response.StatusCode}）。" : error);
+    }
+
+    /// <summary>退出登录：通知 auth 站注销会话，再清本机保存的 cookie 与缓存的资料。</summary>
     public async Task LogoutAsync(CancellationToken ct = default)
     {
         var cookie = SecretProtector.Unprotect(_state.Settings.MiclauncherSession);
@@ -169,6 +250,8 @@ public sealed class MiclauncherAuthService
     public void ClearLocal()
     {
         _state.Settings.MiclauncherEmail = "";
+        _state.Settings.MiclauncherDisplayName = "";
+        _state.Settings.MiclauncherAvatarUrl = "";
         _state.Settings.MiclauncherSession = "";
         _state.Config.Save();
     }

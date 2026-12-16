@@ -30,6 +30,12 @@ public sealed class AppSettings
 
     /// <summary>MicLauncher 账号登录会话 cookie（DPAPI 加密后的 ml_sess 值，不是明文）。</summary>
     public string MiclauncherSession { get; set; } = "";
+
+    /// <summary>MicLauncher 账号昵称（缓存自 auth API，可为空）。</summary>
+    public string MiclauncherDisplayName { get; set; } = "";
+
+    /// <summary>MicLauncher 账号头像地址（缓存自 auth API，可为空）。</summary>
+    public string MiclauncherAvatarUrl { get; set; } = "";
     public Dictionary<string, DateTime> LastPlayed { get; set; } = new();
     public List<Account> Accounts { get; set; } = new();
     public List<string> FavoriteVersions { get; set; } = new();

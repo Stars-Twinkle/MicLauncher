@@ -108,9 +108,20 @@
                         <Button x:Name="MlLoginButton" Content="登录" Click="MlLogin_Click"
                                 Style="{StaticResource AccentButtonStyle}" Height="32" Padding="18,0"/>
                     </StackPanel>
-                    <StackPanel x:Name="MlLoggedPanel" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
-                        <TextBlock x:Name="MlLoggedEmail" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <Button x:Name="MlLogoutButton" Content="退出登录" Click="MlLogout_Click" Height="32" Padding="14,0"/>
+                    <StackPanel x:Name="MlLoggedPanel" Spacing="10" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <PersonPicture x:Name="MlAvatar" Width="44" Height="44"/>
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock x:Name="MlLoggedName" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="MlLoggedEmail" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBox x:Name="MlNickBox" PlaceholderText="昵称（1–24 个字符）" Width="200" FontSize="12" MaxLength="24"/>
+                            <Button x:Name="MlNickSaveButton" Content="保存昵称" Click="MlNickSave_Click" Height="32" Padding="14,0"/>
+                            <Button x:Name="MlAvatarButton" Content="更换头像" Click="MlAvatar_Click" Height="32" Padding="14,0"/>
+                            <Button x:Name="MlLogoutButton" Content="退出登录" Click="MlLogout_Click" Height="32" Padding="14,0"/>
+                        </StackPanel>
                     </StackPanel>
                     <TextBlock x:Name="MlMessage" FontSize="11.5" TextWrapping="Wrap" Visibility="Collapsed"/>
                 </StackPanel>
