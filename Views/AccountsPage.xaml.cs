@@ -494,6 +494,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             MlCardTitle.Text = displayName.Length > 0 ? displayName : "未设置昵称";
             MlCardSubtitle.Text = email + "  ·  可管理昵称与头像";
             MlPrimaryButtonText.Text = "账号管理";
+            MlAvatar.Visibility = Visibility.Visible;
             MlAvatar.DisplayName = displayName.Length > 0 ? displayName : email;
             try
             {
@@ -510,6 +511,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             MlCardTitle.Text = "登录 MicLauncher 账号";
             MlCardSubtitle.Text = "用邮箱 + 密码登录 miclauncher.cn 账号，不打开浏览器；登录后可设置昵称、头像。";
             MlPrimaryButtonText.Text = "登录 MicLauncher 账号";
+            MlAvatar.Visibility = Visibility.Collapsed;
             MlAvatar.DisplayName = "M";
             MlAvatar.ProfilePicture = null;
         }
