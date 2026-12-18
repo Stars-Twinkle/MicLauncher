@@ -127,7 +127,17 @@
                         </Border>
                         <!-- Microsoft 账号绑定：原生 Expander —— 收起只显示绑定状态，展开显示具体信息与解除绑定 -->
                         <Border Style="{StaticResource CardStyle}">
-                            <Expander x:Name="MlMsExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" Background="Transparent" BorderThickness="0" Padding="16,2,16,12" Margin="0">
+                            <Expander x:Name="MlMsExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" MinHeight="66" Background="Transparent" BorderThickness="0" Padding="16,2,16,12" Margin="0">
+                                <!-- 覆盖 Expander 自带 header 卡片背景/边框（否则叠在 Card 上变浅、且与其它卡片不一致） -->
+                                <Expander.Resources>
+                                    <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="Transparent" />
+                                    <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="Transparent" />
+                                    <SolidColorBrush x:Key="ExpanderHeaderBorderPointerOverBrush" Color="Transparent" />
+                                    <SolidColorBrush x:Key="ExpanderHeaderBorderPressedBrush" Color="Transparent" />
+                                    <Thickness x:Key="ExpanderHeaderBorderThickness">0</Thickness>
+                                    <SolidColorBrush x:Key="ExpanderChevronPointerOverBackground" Color="Transparent" />
+                                    <SolidColorBrush x:Key="ExpanderChevronPressedBackground" Color="Transparent" />
+                                </Expander.Resources>
                                 <Expander.Header>
                                     <Grid ColumnSpacing="10" HorizontalAlignment="Stretch">
                                         <Grid.ColumnDefinitions>
@@ -136,7 +146,7 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <Image Source="ms-appx:///Assets/microsoft-color.png" Width="18" Height="18" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="Microsoft 账号绑定" Style="{StaticResource SettingTitleStyle}" Margin="0" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="Microsoft 账号绑定" Style="{StaticResource SettingTitleStyle}" Margin="0" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,6,0">
                                             <Ellipse x:Name="MlMsDot" Width="6" Height="6" Fill="#FF8B98A9" VerticalAlignment="Center" />
                                             <TextBlock x:Name="MlMsStatus" Text="未绑定" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
