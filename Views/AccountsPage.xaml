@@ -168,14 +168,13 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <Image Source="ms-appx:///Assets/microsoft-color.png" Width="18" Height="18" VerticalAlignment="Center" />
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <TextBlock Text="Microsoft 账号绑定" Style="{StaticResource SettingTitleStyle}" Margin="0" />
-                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                <Ellipse x:Name="MlMsDot" Width="6" Height="6" Fill="#FF8B98A9" VerticalAlignment="Center" />
-                                                <TextBlock x:Name="MlMsStatus" Text="未绑定" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                            </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="Microsoft 账号绑定" Style="{StaticResource SettingTitleStyle}" Margin="0" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Ellipse x:Name="MlMsDot" Width="6" Height="6" Fill="#FF8B98A9" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="MlMsStatus" Text="未绑定" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Grid>
                                 </Expander.Header>
