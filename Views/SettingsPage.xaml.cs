@@ -66,6 +66,8 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
                 .FirstOrDefault(x => (string?)x.Tag == updateTag);
             UpdateMirrorBox.Text = s.UpdateMirror;
             UpdateMirrorBox.Visibility = updateTag == "Mirror" ? Visibility.Visible : Visibility.Collapsed;
+            UpdateChannelCombo.SelectedItem = UpdateChannelCombo.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(x => (string?)x.Tag == (s.UpdateChannel == "Beta" ? "Beta" : "Latest"));
             UpdateStatus.Text = $"当前版本 v{AppInfo.Version}。尚未检查更新。";
 
             HideAfterLaunchToggle.IsOn = s.HideAfterLaunch;
@@ -111,6 +113,19 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         if (_loading) return;
         _state.Settings.UpdateMirror = UpdateMirrorBox.Text.Trim();
         Save("镜像地址已保存");
+    }
+
+    private void UpdateChannel_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        var tag = (UpdateChannelCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Latest";
+        _state.Settings.UpdateChannel = tag == "Beta" ? "Beta" : "Latest";
+        InstallUpdateButton.Visibility = Visibility.Collapsed;
+        _pendingUpdate = null;
+        UpdateStatus.Text = tag == "Beta"
+            ? $"已选择 Public Beta / 预发布通道（当前 v{AppInfo.Version}）。点「检查更新」查看预发布版本。"
+            : $"已选择 Latest 正式版通道（当前 v{AppInfo.Version}）。点「检查更新」查看正式版本。";
+        Save(tag == "Beta" ? "更新通道：Public Beta" : "更新通道：Latest");
     }
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)

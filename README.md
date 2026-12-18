@@ -22,7 +22,7 @@
 - **下载游戏** —— 原版、Fabric、Quilt、Forge、NeoForge；自动补齐缺失文件，支持 BMCLAPI 镜像与断点续传
 - **整合包** —— 导入 Modrinth `.mrpack` / CurseForge 整合包；社区内容（Mod、整合包、资源包、光影、数据包）可浏览下载
 - **版本管理** —— 多版本并存、版本隔离、打开版本目录 / 模组目录
-- **服务器** —— 「版本管理」下面的独立页：推荐服务器（Gorabbit开放共享服务器，8 条线路）+ 自己添加的服务器；原生 Expander 折叠线路列表，启动前对多条线路做 Server List Ping 检测、自动选最优线路，一键进入（1.20+ `--quickPlayMultiplayer`，1.6.1–1.19 `--server/--port`）；服务器版本命中已安装版本就直接进，没命中弹 ComboBox 让用户选要补的原版并自动下载；主页展示「最近游玩的服务器」与上次连接通道
+- **服务器** —— 「版本管理」下面的独立页：推荐服务器列表从官网在线拉取（`/api/servers.php`，当前含 Gorabbit开放共享服务器 8 条线路）+ 自己添加的服务器；原生 Expander 折叠线路列表，启动前对多条线路做 Server List Ping 检测、自动选最优线路，一键进入（1.20+ `--quickPlayMultiplayer`，1.6.1–1.19 `--server/--port`）；服务器报告的是版本区间（如 `Velocity 1.7.2-26.2` → 1.7.2 ~ 26.2 的正式版都支持）：已安装版本在区间内就直接进，没命中弹 ComboBox 让用户选区间里要补的原版并自动下载；主页展示「最近游玩的服务器」与上次连接通道
 - **模组与资源** —— 按版本管理 Mod / 资源包 / 光影 / 数据包，Mod 依赖提示；改错可回退
 - **任务列表** —— 下载、安装、启动都是任务，进度可见、可取消、失败可「继续」
 - **MicLauncher 账号** —— 「账户 › MicLauncher 账户」子页：登录弹窗（邮箱 + 密码，直连 auth 服务，不打开浏览器）；登录后页内直接改**昵称**、**头像**、退出登录（与官网账号中心共享同一个 `/api/profile.php`）；可**绑定 Microsoft 账号**（设备码 OAuth，只绑定微软账号名称/邮箱，不关联游戏；徽标 + 状态点列表项，点开看详情与解除绑定）
@@ -59,6 +59,8 @@
 
 **下载很慢 / 更新检查失败？**
 设置 → 更新 → 更新源：默认是「官网」，也可以选「GitHub 官方」或「镜像加速」；下载游戏的源可以选 BMCLAPI。
+
+更新通道：`设置 → 更新 → 更新通道` 可选 `Latest · 正式版` 或 `Public Beta · 预发布`。官网源下 Latest 读 `/api/latest.php`、Public Beta 读 `/api/latest.php?channel=beta`；GitHub / 镜像源下分别读正式版（releases/latest）与预发布版（GitHub Releases，含 Pre-release）。官网下载页同样可在 Latest / Public Beta 之间切换。
 
 **登录时报 AADSTS70002？**
 见 [docs/dev/04-开发与发布.md](docs/dev/04-开发与发布.md) 的「配置 Microsoft 登录」。

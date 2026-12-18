@@ -49,7 +49,12 @@ public static class ServerActions
             {
                 var manifest = await state.Versions.GetManifestAsync(force: attempt == 1);
                 var fromManifest = MatchManifestVersions(manifest, versionName);
-                if (fromManifest.Count > 0) return fromManifest;
+                if (fromManifest.Count > 0)
+                {
+                    // 两个及以上版本号（如 "Velocity 1.7.2-26.2"）按区间理解：1.7.2 ~ 26.2 之间的正式版都算支持。
+                    var range = ExpandVersionRange(manifest, fromManifest);
+                    return range.Count > 0 ? range : fromManifest;
+                }
                 break; // 清单能拿到但一条都没匹配上：不再重试，走正则兜底
             }
             catch (Exception ex)
@@ -60,6 +65,39 @@ public static class ServerActions
         var fallback = VersionCandidates(versionName);
         fallback.Reverse(); // 按出现位置倒序："Velocity 1.7.2-26.2" → 26.2 在前
         return fallback;
+    }
+
+    /// <summary>
+    /// 把「命中到的版本号」展开成区间：matched 已按清单顺序（新→旧）排好，取清单里两者之间（含端点）的正式版。
+    /// 例："Velocity 1.7.2-26.2" 命中 [26.2, 1.7.2] → 1.7.2 ~ 26.2 之间的全部 release。
+    /// 只有一个版本号时不做区间展开。
+    /// </summary>
+    private static List<string> ExpandVersionRange(VersionManifest manifest, List<string> matched)
+    {
+        if (matched.Count < 2) return new List<string>();
+        var all = manifest.Versions;
+        var idx = new List<int>();
+        foreach (var id in matched)
+        {
+            for (var i = 0; i < all.Count; i++)
+            {
+                if (all[i].Id.Equals(id, StringComparison.OrdinalIgnoreCase)) { idx.Add(i); break; }
+            }
+        }
+        if (idx.Count < 2) return new List<string>();
+        var lo = idx.Min();
+        var hi = idx.Max();
+        var range = new List<string>();
+        for (var i = lo; i <= hi; i++)
+        {
+            if (all[i].Type == "release") range.Add(all[i].Id);
+        }
+        // 端点一定包含（即使其 type 不是 release）。
+        foreach (var id in matched)
+            if (!range.Contains(id)) range.Add(id);
+        return range
+            .OrderBy(id => { for (var i = 0; i < all.Count; i++) if (all[i].Id.Equals(id, StringComparison.OrdinalIgnoreCase)) return i; return int.MaxValue; })
+            .ToList();
     }
 
     private static List<string> MatchManifestVersions(VersionManifest manifest, string versionName)
@@ -113,13 +151,16 @@ public static class ServerActions
         var installed = state.InstalledVersions;
         foreach (var c in candidates)
         {
-            var hit = installed.FirstOrDefault(v => BaseVersionId(v).Equals(c, StringComparison.OrdinalIgnoreCase));
-            if (hit is not null) return hit;
+            // 同一基础版本有多个已安装版本时，优先用「原版」的那个。
+            var hits = installed.Where(v => BaseVersionId(v).Equals(c, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(v => v.Loader == "原版" ? 0 : 1).ToList();
+            if (hits.Count > 0) return hits[0];
         }
         foreach (var c in candidates)
         {
-            var hit = installed.FirstOrDefault(v => BaseVersionId(v).StartsWith(c + ".", StringComparison.OrdinalIgnoreCase));
-            if (hit is not null) return hit;
+            var hits = installed.Where(v => BaseVersionId(v).StartsWith(c + ".", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(v => v.Loader == "原版" ? 0 : 1).ToList();
+            if (hits.Count > 0) return hits[0];
         }
         return null;
     }
@@ -195,8 +236,9 @@ public static class ServerActions
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12.5,
             LineHeight = 20,
-            Text = $"服务器 {server.Name} 报告的版本：{probe?.VersionName ?? "未知"}。\n" +
-                   "本机没有匹配的已安装版本。请选择要下载安装的原版版本，下载完成后会自动进入服务器："
+            Text = $"服务器 {server.Name} 报告的版本信息：{probe?.VersionName ?? "未知"}" +
+                   (candidates.Count > 1 ? $"（支持的正式版：{candidates[^1]} ~ {candidates[0]}，下拉列表按新到旧排列）" : "") +
+                   "。\n本机没有匹配的已安装版本。请选择要下载安装的原版版本，下载完成后会自动进入服务器："
         });
         panel.Children.Add(combo);
 

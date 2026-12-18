@@ -16,6 +16,11 @@ public sealed class AppSettings
 
     /// <summary>镜像前缀，形如 https://gh-proxy.com/，仅在 UpdateSource=Mirror 时使用。</summary>
     public string UpdateMirror { get; set; } = "https://gh-proxy.com/";
+
+    /// <summary>
+    /// 更新通道：Latest（正式版，默认）/ Beta（官网 = Public Beta 公开测试版；GitHub / 镜像 = 预发布版 Pre-release）。
+    /// </summary>
+    public string UpdateChannel { get; set; } = "Latest";
     public string MsaClientId { get; set; } = "";
     public string MsaProfile { get; set; } = "mic";
     public string Accent { get; set; } = "Green";

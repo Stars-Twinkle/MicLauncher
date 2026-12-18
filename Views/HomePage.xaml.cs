@@ -20,10 +20,15 @@ public sealed partial class HomePage : UserControl, IRefreshablePage
         InitializeComponent();
     }
 
-    public Task OnShownAsync()
+    public async Task OnShownAsync()
     {
         Refresh();
-        return Task.CompletedTask;
+        if (_state.Settings.RecentServers is { Count: > 0 })
+        {
+            // 主页的「最近游玩的服务器」需要知道推荐服务器目录（来自官网 API），进服时也要用它。
+            await ServerCatalog.RefreshAsync();
+            Refresh();
+        }
     }
 
     private void Refresh()

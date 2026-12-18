@@ -52,10 +52,11 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         InitializeComponent();
     }
 
-    public Task OnShownAsync()
+    public async Task OnShownAsync()
     {
         Rebuild();
-        return Task.CompletedTask;
+        await ServerCatalog.RefreshAsync();
+        Rebuild();
     }
 
     private List<GameServer> Servers => ServerActions.GetAll(_state.Settings);
@@ -70,10 +71,14 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         var recommended = servers.Where(s => s.IsRecommended).ToList();
         var mine = servers.Where(s => !s.IsRecommended).ToList();
 
+        ServersHost.Children.Add(SectionHeader("推荐服务器"));
         if (recommended.Count > 0)
         {
-            ServersHost.Children.Add(SectionHeader("推荐服务器"));
             foreach (var s in recommended) ServersHost.Children.Add(BuildServerCard(s));
+        }
+        else
+        {
+            ServersHost.Children.Add(BuildRecommendedPlaceholder());
         }
 
         ServersHost.Children.Add(SectionHeader("我的服务器"));
@@ -104,6 +109,34 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         Style = (Style)Application.Current.Resources["SectionTitleStyle"],
         Margin = new Thickness(0, 8, 0, 0)
     };
+
+    /// <summary>推荐服务器还没拉到（加载中 / 失败）时的占位卡：带「重试」。</summary>
+    private UIElement BuildRecommendedPlaceholder()
+    {
+        var row = new Grid { ColumnSpacing = 10 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrEmpty(ServerCatalog.LastError)
+                ? "正在从官网加载推荐服务器…"
+                : "推荐服务器加载失败：" + ServerCatalog.LastError,
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        var retry = new Button { Content = "重试", Height = 28, Padding = new Thickness(10, 0, 10, 0), FontSize = 11 };
+        retry.Click += async (_, _) => { await ServerCatalog.RefreshAsync(force: true); Rebuild(); };
+        Grid.SetColumn(retry, 1);
+        row.Children.Add(retry);
+        return new Border
+        {
+            Style = (Style)Application.Current.Resources["CardStyle"],
+            Padding = new Thickness(18, 12, 18, 12),
+            Child = row
+        };
+    }
 
     private UIElement BuildServerCard(GameServer server)
     {
@@ -427,6 +460,8 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         RefreshButton.IsEnabled = false;
         try
         {
+            await ServerCatalog.RefreshAsync(force: true);
+            Rebuild();
             var servers = Servers;
             foreach (var s in servers) BeginDetectionUi(s);
             foreach (var s in servers)

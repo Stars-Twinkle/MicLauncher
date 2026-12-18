@@ -266,6 +266,22 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="更新通道" Style="{StaticResource SettingTitleStyle}" />
+                                <TextBlock Text="官网源：Latest（正式版）或 Public Beta（公开测试版）；GitHub / 镜像源：正式版或预发布版（Pre-release）。" Style="{StaticResource SettingDescriptionStyle}" />
+                            </StackPanel>
+                            <ComboBox x:Name="UpdateChannelCombo" Grid.Column="1" Width="210" VerticalAlignment="Center" SelectionChanged="UpdateChannel_SelectionChanged" ToolTipService.ToolTip="选择要接收的更新通道；Beta 为预发布版，可能不稳定">
+                                <ComboBoxItem Content="Latest · 正式版" Tag="Latest" />
+                                <ComboBoxItem Content="Public Beta · 预发布" Tag="Beta" />
+                            </ComboBox>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource CardStyle}">
+                        <Grid Padding="16,14" ColumnSpacing="18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="版本更新" Style="{StaticResource SettingTitleStyle}" />
                                 <TextBlock x:Name="UpdateStatus" Text="尚未检查更新。" Style="{StaticResource SettingDescriptionStyle}" TextWrapping="Wrap" />
                             </StackPanel>

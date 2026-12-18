@@ -58,6 +58,10 @@ public sealed class UpdateService
     private bool UseOfficial =>
         string.Equals(_config.Settings.UpdateSource, "Official", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>更新通道：false = Latest 正式版；true = Public Beta / 预发布版。</summary>
+    private bool UseBeta =>
+        string.Equals(_config.Settings.UpdateChannel, "Beta", StringComparison.OrdinalIgnoreCase);
+
     private string MirrorPrefix
     {
         get
@@ -96,6 +100,10 @@ public sealed class UpdateService
             catch (Exception ex)
             {
                 Log.Warn("官网更新通道失败，回退 GitHub", ex);
+                // Public Beta 通道只在官网提供；官网不可用时不能拿 GitHub 的正式版冒充。
+                if (UseBeta)
+                    throw new InvalidOperationException(
+                        "无法连接到官网更新服务器（Public Beta 通道仅官网提供）。可在「更新通道」切回 Latest，或把更新源换成 GitHub 后重试。\n" + ex.Message, ex);
                 return await CheckViaGitHubFallbackAsync(ct).ConfigureAwait(false);
             }
         }
@@ -106,6 +114,9 @@ public sealed class UpdateService
     /// <summary>GitHub 更新通道（官方；按当前设置也可先试镜像）。</summary>
     private async Task<UpdateInfo?> CheckViaGitHubAsync(CancellationToken ct)
     {
+        // GitHub 预发布通道：releases 列表包含 Pre-release（releases/latest 会跳过预发布）。
+        if (UseBeta) return await CheckViaGitHubPrereleaseAsync(ct).ConfigureAwait(false);
+
         var tag = await ResolveLatestTagAsync(ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(tag))
         {
@@ -116,6 +127,48 @@ public sealed class UpdateService
         }
 
         return await CheckViaApiAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// GitHub 预发布通道：GitHub Releases 列表（包含 Pre-release）；取版本号最大的非 draft 发布。
+    /// 镜像源同样可用（镜像前缀 + API 地址）。
+    /// </summary>
+    private async Task<UpdateInfo?> CheckViaGitHubPrereleaseAsync(CancellationToken ct)
+    {
+        var api = $"https://api.github.com/repos/{Owner}/{Repo}/releases?per_page=30";
+        var urls = new List<string>();
+        if (UseMirror && MirrorPrefix.Length > 0) urls.Add(MirrorPrefix + api);
+        urls.Add(api);
+
+        Exception? last = null;
+        foreach (var url in urls.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var json = await HttpService.GetRawAsync(url, null, ct).ConfigureAwait(false);
+                var best = ParseLatestFromReleases(json);
+                if (best is null) return null;
+                return IsNewer(best.Version) ? best : null;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                last = new InvalidOperationException(
+                    "GitHub 接口触发限流（未登录请求每小时 60 次）。请稍后再试，或把更新源切换到官网。", ex);
+                Log.Warn($"GitHub 预发布通道被限流：{url}", ex);
+            }
+            catch (Exception ex)
+            {
+                last = ex;
+                Log.Warn($"GitHub 预发布通道检查失败：{url}", ex);
+            }
+        }
+
+        throw new InvalidOperationException(
+            "无法连接到 GitHub 更新服务器。" + (last is null ? "" : $"\n{last.Message}"), last);
     }
 
     /// <summary>官网源失败时的兜底：GitHub 官方 + 镜像加速都试一遍。</summary>
@@ -227,9 +280,11 @@ public sealed class UpdateService
     /// </summary>
     private async Task<UpdateInfo?> CheckViaOfficialAsync(CancellationToken ct)
     {
+        // 官网通道：Latest（默认，不带参数）或 Public Beta（?channel=beta）。
+        var url = UseBeta ? OfficialLatestApi + "?channel=beta" : OfficialLatestApi;
         try
         {
-            var json = await HttpService.GetRawAsync(OfficialLatestApi, null, ct).ConfigureAwait(false);
+            var json = await HttpService.GetRawAsync(url, null, ct).ConfigureAwait(false);
             var info = ParseOfficial(json);
             if (info is null) return null;
             return IsNewer(info.Version) ? info : null;
@@ -240,7 +295,7 @@ public sealed class UpdateService
         }
         catch (Exception ex)
         {
-            Log.Warn($"检查更新失败：{OfficialLatestApi}", ex);
+            Log.Warn($"检查更新失败：{url}", ex);
             throw new InvalidOperationException(
                 "无法连接到官网更新服务器。可在设置里切换到 GitHub 源后重试。\n" + ex.Message, ex);
         }
@@ -439,11 +494,33 @@ public sealed class UpdateService
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-
         var tag = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
         var version = tag.TrimStart('v', 'V');
         if (string.IsNullOrWhiteSpace(version)) return null;
+        return ParseReleaseElement(root, tag, version);
+    }
 
+    /// <summary>从 releases 列表（含 Pre-release）里取版本号最大的一个（排除 draft）。</summary>
+    private static UpdateInfo? ParseLatestFromReleases(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+        UpdateInfo? best = null;
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True) continue;
+            var tag = item.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
+            var version = tag.TrimStart('v', 'V');
+            if (string.IsNullOrWhiteSpace(version)) continue;
+            var info = ParseReleaseElement(item, tag, version);
+            if (info is null) continue;
+            if (best is null || VersionComparer.Compare(version, best.Version) > 0) best = info;
+        }
+        return best;
+    }
+
+    private static UpdateInfo? ParseReleaseElement(JsonElement root, string tag, string version)
+    {
         var notes = root.TryGetProperty("body", out var bodyEl) ? bodyEl.GetString() ?? "" : "";
         var page = root.TryGetProperty("html_url", out var pageEl) ? pageEl.GetString() ?? "" : "";
 
@@ -484,10 +561,5 @@ public sealed class UpdateService
         }
     }
 
-    private static bool IsNewer(string remote)
-    {
-        if (!Version.TryParse(remote, out var remoteVersion)) return false;
-        if (!Version.TryParse(AppInfo.Version, out var localVersion)) return true;
-        return remoteVersion > localVersion;
-    }
+    private static bool IsNewer(string remote) => VersionComparer.IsNewer(remote, AppInfo.Version);
 }

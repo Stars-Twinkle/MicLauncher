@@ -106,6 +106,8 @@ public sealed class ConfigService
             Settings.UpdateSource = "Official";
         if (string.IsNullOrWhiteSpace(Settings.UpdateMirror))
             Settings.UpdateMirror = "https://gh-proxy.com/";
+        if (Settings.UpdateChannel is not ("Latest" or "Beta"))
+            Settings.UpdateChannel = "Latest";
         Settings.Accounts ??= new List<Account>();
         Settings.Servers ??= new List<GameServer>();
         Settings.RecentServers ??= new List<RecentServer>();
