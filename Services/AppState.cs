@@ -278,6 +278,23 @@ public sealed class AppState : INotifyPropertyChanged
         Config.Save();
     }
 
+    /// <summary>记录最近游玩的服务器（含通道），供主页展示与「上次连接通道」。</summary>
+    public void MarkServerPlayed(GameServer server, ServerAddress address)
+    {
+        var list = Settings.RecentServers;
+        list.RemoveAll(x => string.Equals(x.ServerId, server.Id, StringComparison.OrdinalIgnoreCase));
+        list.Insert(0, new RecentServer
+        {
+            ServerId = server.Id,
+            Name = server.Name,
+            ConnectAddress = address.DisplayAddress,
+            AddressLabel = address.DisplayLabel,
+            LastPlayed = DateTime.UtcNow
+        });
+        if (list.Count > 20) list.RemoveRange(20, list.Count - 20);
+        Config.Save();
+    }
+
     private async Task LoadAvatarSafeAsync(Account account)
     {
         try { await Skins.LoadAvatarAsync(account).ConfigureAwait(true); }

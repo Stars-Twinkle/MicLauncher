@@ -247,6 +247,35 @@
                     </StackPanel>
                     <Button Grid.Column="2" Content="下载游戏" VerticalAlignment="Center" Click="ViewDownload_Click"/>
                 </Grid>
+                        </Border>
+
+            <Grid Margin="0,26,0,0">
+                <TextBlock Text="最近游玩的服务器" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
+                <HyperlinkButton Content="全部服务器" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                 Click="ViewServers_Click" FontSize="12"/>
+            </Grid>
+            <StackPanel x:Name="RecentServersList" Margin="0,0,0,0"/>
+
+            <Border x:Name="EmptyRecentServersCard" Style="{StaticResource CardStyle}" Padding="20,18" Margin="0,4,0,0"
+                    Visibility="Collapsed">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Width="44" Height="44" CornerRadius="9"
+                            Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                        <FontIcon Glyph="&#xE774;" FontSize="18"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                        <TextBlock Text="还没有游玩过服务器" FontWeight="SemiBold"/>
+                        <TextBlock Text="到「服务器」页选一个服务器，一键进入后这里会记住它。" Style="{StaticResource MutedTextStyle}"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="去服务器" VerticalAlignment="Center" Click="ViewServers_Click"/>
+                </Grid>
             </Border>
         </StackPanel>
     </ScrollViewer>

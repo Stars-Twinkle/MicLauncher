@@ -17,7 +17,8 @@ public static class LaunchWorkflow
         Manual
     }
 
-    public static async Task<bool> RunAsync(AppState state, MainWindow shell, InstalledVersion version)
+    public static async Task<bool> RunAsync(AppState state, MainWindow shell, InstalledVersion version,
+        GameServer? server = null, ServerAddress? serverAddress = null)
     {
         var account = state.SelectedAccount;
         if (account is null)
@@ -71,7 +72,7 @@ public static class LaunchWorkflow
         catch (Exception ex)
         {
             Log.Error("启动前检查 Java 失败", ex);
-            task.Fail($"无法检查 Java 运行时：{ex.Message}", () => RunAsync(state, shell, version));
+            task.Fail($"无法检查 Java 运行时：{ex.Message}", () => RunAsync(state, shell, version, server, serverAddress));
             shell.Toast("启动失败", "可在「任务列表」里点继续重试。", ToastKind.Error);
             return false;
         }
@@ -108,7 +109,7 @@ public static class LaunchWorkflow
         catch (Exception ex)
         {
             Log.Error("启动前补全游戏文件失败", ex);
-            task.Fail($"游戏文件不完整：{ex.Message}", () => RunAsync(state, shell, version));
+            task.Fail($"游戏文件不完整：{ex.Message}", () => RunAsync(state, shell, version, server, serverAddress));
             shell.Toast("启动失败", "已下载的文件会保留，可在「任务列表」里点继续。", ToastKind.Error);
             return false;
         }
@@ -132,10 +133,14 @@ public static class LaunchWorkflow
 
         try
         {
-            var result = await state.Launcher.LaunchAsync(version, account, reporter, task.Token);
+            var result = await state.Launcher.LaunchAsync(version, account, reporter, task.Token, serverAddress);
             state.MarkPlayed(version);
+            if (server is not null && serverAddress is not null) state.MarkServerPlayed(server, serverAddress);
             task.Complete("游戏已启动", $"日志：{result.LogPath}");
-            shell.Toast("Minecraft 已启动", $"{version.DisplayName} · {result.JavaPath}", ToastKind.Success);
+            var joinText = server is not null && serverAddress is not null
+                ? $" · 正在进入 {server.Name}（{serverAddress.DisplayLabel}）"
+                : "";
+            shell.Toast("Minecraft 已启动", $"{version.DisplayName}{joinText} · {result.JavaPath}", ToastKind.Success);
             shell.MinimizeAfterLaunch();
             return true;
         }
@@ -153,7 +158,7 @@ public static class LaunchWorkflow
         catch (Exception ex)
         {
             Log.Error("启动游戏失败", ex);
-            task.Fail($"启动失败：{ex.Message}", () => RunAsync(state, shell, version));
+            task.Fail($"启动失败：{ex.Message}", () => RunAsync(state, shell, version, server, serverAddress));
             shell.Toast("启动失败", "可在「任务列表」里点继续重试。", ToastKind.Error);
             return false;
         }

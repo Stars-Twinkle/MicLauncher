@@ -67,6 +67,7 @@ public sealed partial class HomePage : UserControl, IRefreshablePage
         QuickSourceSub.Text = $"并发下载 {_state.Settings.DownloadThreads} 个文件";
 
         RebuildRecent();
+        RebuildRecentServers();
     }
 
     private void RebuildRecent()
@@ -287,4 +288,135 @@ public sealed partial class HomePage : UserControl, IRefreshablePage
             _shell.Toast("无法打开版本目录", ex.Message, ToastKind.Error);
         }
     }
+
+    // ---------------- 最近游玩的服务器（主页） ----------------
+
+    private void RebuildRecentServers()
+    {
+        RecentServersList.Children.Clear();
+        var recents = _state.Settings.RecentServers ?? new List<RecentServer>();
+        var shown = recents
+            .GroupBy(x => x.ServerId)
+            .Select(g => g.OrderByDescending(x => x.LastPlayed).First())
+            .OrderByDescending(x => x.LastPlayed)
+            .Take(3)
+            .ToList();
+        EmptyRecentServersCard.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (shown.Count == 0) return;
+
+        foreach (var recent in shown)
+        {
+            var grid = new Grid { ColumnSpacing = 12 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var iconBorder = new Border
+            {
+                Width = 42,
+                Height = 42,
+                CornerRadius = new CornerRadius(8),
+                Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+                Child = new FontIcon
+                {
+                    Glyph = "\uE774",
+                    FontSize = 16,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                }
+            };
+            grid.Children.Add(iconBorder);
+
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 4 };
+            text.Children.Add(new TextBlock
+            {
+                Text = recent.Name,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            var sub = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            sub.Children.Add(new TextBlock
+            {
+                Text = "上次连接通道：" + (string.IsNullOrWhiteSpace(recent.AddressLabel) ? recent.ConnectAddress : recent.AddressLabel),
+                FontSize = 10,
+                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B))
+            });
+            sub.Children.Add(new TextBlock
+            {
+                Text = RelativeTimeText(recent.LastPlayed),
+                FontSize = 10,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            text.Children.Add(sub);
+            Grid.SetColumn(text, 1);
+            grid.Children.Add(text);
+
+            var enter = new Button
+            {
+                Content = "进入",
+                Height = 30,
+                MinWidth = 68,
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            enter.Click += async (_, _) => await EnterRecentServerAsync(recent);
+            Grid.SetColumn(enter, 2);
+            grid.Children.Add(enter);
+
+            RecentServersList.Children.Add(new Border
+            {
+                Style = (Style)Application.Current.Resources["CardStyle"],
+                Padding = new Thickness(13, 10, 13, 10),
+                Margin = new Thickness(0, 0, 0, 8),
+                Child = grid
+            });
+        }
+    }
+
+    private static string RelativeTimeText(DateTime utc)
+    {
+        var local = utc.ToLocalTime();
+        var delta = DateTime.Now - local;
+        if (delta.TotalMinutes < 2) return "刚刚启动";
+        if (delta.TotalHours < 1) return $"{(int)delta.TotalMinutes} 分钟前";
+        if (delta.TotalDays < 1) return $"{(int)delta.TotalHours} 小时前";
+        if (delta.TotalDays < 7) return $"{(int)delta.TotalDays} 天前";
+        return local.ToString("yyyy.MM.dd");
+    }
+
+    /// <summary>主页「最近游玩的服务器」的进入按钮：同样先检测最优线路，再一键进服。</summary>
+    private async Task EnterRecentServerAsync(RecentServer recent)
+    {
+        if (_launching)
+        {
+            _shell.Toast("正在启动", "当前启动流程还没有结束，请稍候。", ToastKind.Info);
+            return;
+        }
+        var server = ServerActions.Find(_state.Settings, recent.ServerId);
+        if (server is null)
+        {
+            _shell.Toast("服务器已不存在", "该服务器可能已被删除，已从「最近游玩的服务器」中移除。", ToastKind.Info);
+            _state.Settings.RecentServers.RemoveAll(x => x.ServerId == recent.ServerId);
+            _state.Config.Save();
+            Refresh();
+            return;
+        }
+        _launching = true;
+        try
+        {
+            await ServerActions.EnterAsync(_state, _shell, server, null);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("从主页进入服务器失败", ex);
+            await _shell.ShowMessageAsync("进入服务器失败", ex.Message);
+        }
+        finally
+        {
+            _launching = false;
+            Refresh();
+        }
+    }
+
+    private void ViewServers_Click(object sender, RoutedEventArgs e) => _ = _shell.NavigateToAsync("servers");
 }

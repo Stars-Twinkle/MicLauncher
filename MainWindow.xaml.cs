@@ -283,6 +283,7 @@ public sealed partial class MainWindow : Window, IDialogService
                 page = key switch
                 {
                     "versions" => new VersionsPage(),
+                    "servers" => new ServersPage(),
                     "download" => new DownloadPage(),
                     "downloads" => new TasksPage(),
                     "accounts" => new AccountsPage(),
@@ -395,7 +396,7 @@ public sealed partial class MainWindow : Window, IDialogService
         => _state.Tasks.Start(title, cancelable, initialStatus);
 
     // ---------------- Search ----------------
-    private static readonly string[] PageNames = { "主页", "版本管理", "下载游戏", "任务列表", "账户", "设置" };
+    private static readonly string[] PageNames = { "主页", "版本管理", "服务器", "下载游戏", "任务列表", "账户", "设置" };
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
@@ -427,6 +428,7 @@ public sealed partial class MainWindow : Window, IDialogService
         {
             "主页" => "home",
             "版本管理" => "versions",
+            "服务器" => "servers",
             "下载游戏" => "download",
             "下载列表" => "downloads",
             "任务列表" => "downloads",

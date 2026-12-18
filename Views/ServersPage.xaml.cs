@@ -1,0 +1,525 @@
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using MicLauncher.Models;
+using MicLauncher.Services;
+
+namespace MicLauncher.Views;
+
+/// <summary>
+/// 服务器页：推荐服务器 + 用户添加的服务器。
+/// 每个服务器是一个原生 Expander（下拉）：头部只有 名字 / 上次连接通道 / 一键进入；
+/// 展开后列出各条线路，可「检测线路」（只检测不进入）。
+/// </summary>
+public sealed partial class ServersPage : UserControl, IRefreshablePage
+{
+    private readonly AppState _state = App.State;
+    private readonly MainWindow _shell = App.Shell!;
+
+    // serverId -> (address display -> ping result)
+    private readonly Dictionary<string, Dictionary<string, ServerPingResult>> _results = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _expanded = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _busyServers = new(StringComparer.OrdinalIgnoreCase);
+    private bool _entering;
+    private bool _detectingAll;
+
+    public ServersPage()
+    {
+        InitializeComponent();
+    }
+
+    public Task OnShownAsync()
+    {
+        Rebuild();
+        return Task.CompletedTask;
+    }
+
+    private List<GameServer> Servers => ServerActions.GetAll(_state.Settings);
+
+    // ------------------------------------------------------------------ build UI
+
+    private void Rebuild()
+    {
+        ServersHost.Children.Clear();
+        var servers = Servers;
+        var recommended = servers.Where(s => s.IsRecommended).ToList();
+        var mine = servers.Where(s => !s.IsRecommended).ToList();
+
+        if (recommended.Count > 0)
+        {
+            ServersHost.Children.Add(SectionHeader("推荐服务器"));
+            foreach (var s in recommended) ServersHost.Children.Add(BuildServerCard(s));
+        }
+
+        ServersHost.Children.Add(SectionHeader("我的服务器"));
+        if (mine.Count == 0)
+        {
+            var hint = new Border
+            {
+                Style = (Style)Application.Current.Resources["CardStyle"],
+                Padding = new Thickness(18, 16, 18, 16)
+            };
+            hint.Child = new TextBlock
+            {
+                Text = "还没有添加自己的服务器。点右上角「添加服务器」，可以填名称和多条线路（地址）。",
+                FontSize = 11.5, TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            };
+            ServersHost.Children.Add(hint);
+        }
+        else
+        {
+            foreach (var s in mine) ServersHost.Children.Add(BuildServerCard(s));
+        }
+    }
+
+    private static TextBlock SectionHeader(string text) => new()
+    {
+        Text = text,
+        Style = (Style)Application.Current.Resources["SectionTitleStyle"],
+        Margin = new Thickness(0, 8, 0, 0)
+    };
+
+    private UIElement BuildServerCard(GameServer server)
+    {
+        var exp = new Expander
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = _expanded.Contains(server.Id),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(18, 2, 18, 14),
+            MinHeight = 64
+        };
+        ApplyExpanderResources(exp);
+        exp.Header = BuildHeader(server);
+        exp.Content = BuildContent(server);
+        exp.Expanding += (_, _) => _expanded.Add(server.Id);
+        exp.Collapsed += (_, _) => _expanded.Remove(server.Id);
+
+        // Expander 的 header 本身是 ToggleButton：不在 header 里嵌按钮（避免点按钮顺带展开/收起），
+        // 而是把「一键进入」浮在头部的右侧（视觉上仍属于头部：名字 / 上次连接通道 / 一键进入）。
+        var root = new Grid();
+        root.Children.Add(new Border
+        {
+            Style = (Style)Application.Current.Resources["CardStyle"],
+            Padding = new Thickness(0),
+            Child = exp
+        });
+        var enter = new Button
+        {
+            Content = "一键进入",
+            Style = (Style)Resources["ServerEnterButtonStyle"],
+            Height = 30,
+            Padding = new Thickness(12, 0, 12, 0),
+            FontSize = 11.5,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 17, 60, 0)
+        };
+        ToolTipService.SetToolTip(enter, "自动检测所有线路，选择最快的一条并进入服务器");
+        enter.Click += async (_, _) => await EnterServerAsync(server, null);
+        root.Children.Add(enter);
+        return root;
+    }
+
+    /// <summary>让 Expander 的 header 像其它卡片一样透明无边框（不透出第二层背景）。</summary>
+    private static void ApplyExpanderResources(Expander exp)
+    {
+        var transparent = new SolidColorBrush(Colors.Transparent);
+        exp.Resources["ExpanderHeaderBackground"] = transparent;
+        exp.Resources["ExpanderHeaderBorderBrush"] = transparent;
+        exp.Resources["ExpanderHeaderBorderPointerOverBrush"] = transparent;
+        exp.Resources["ExpanderHeaderBorderPressedBrush"] = transparent;
+        exp.Resources["ExpanderHeaderBorderThickness"] = new Thickness(0);
+        exp.Resources["ExpanderChevronPointerOverBackground"] = transparent;
+        exp.Resources["ExpanderChevronPressedBackground"] = transparent;
+    }
+
+    private UIElement BuildHeader(GameServer server)
+    {
+        // 右侧留给 overlay 的「一键进入」按钮与 Expander 自带箭头。
+        var left = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 2,
+            Margin = new Thickness(0, 0, 110, 0)
+        };
+        left.Children.Add(new TextBlock
+        {
+            Text = server.Name,
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        left.Children.Add(new TextBlock
+        {
+            Text = "上次连接通道：" + ServerActions.LastChannelText(_state.Settings, server),
+            FontSize = 10.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        return left;
+    }
+    private UIElement BuildContent(GameServer server)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        _results.TryGetValue(server.Id, out var results);
+        var best = results is null ? null : ServerPingService.PickBest(server, results);
+
+        var top = new Grid { ColumnSpacing = 10 };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var detect = new Button
+        {
+            Content = "检测线路",
+            Height = 28,
+            Padding = new Thickness(10, 0, 10, 0),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(detect, "只检测各线路的延迟与版本，不启动游戏");
+        detect.Click += async (_, _) => await DetectOneAsync(server);
+        top.Children.Add(detect);
+
+        var summary = new TextBlock
+        {
+            FontSize = 10.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            Text = results is null
+                ? "尚未检测：点「检测线路」只检测、不进入；点「一键进入」会自动检测后直接进服。"
+                : (best is not null
+                    ? $"已检测：{results.Values.Count(x => x.Reachable)}/{server.Addresses.Count} 条线路可用 · 最优：{best.DisplayLabel} {results[best.DisplayAddress].LatencyMs} ms"
+                    : $"已检测：{server.Addresses.Count} 条线路均不可达")
+        };
+        Grid.SetColumn(summary, 1);
+        top.Children.Add(summary);
+        panel.Children.Add(top);
+
+        foreach (var addr in server.Addresses)
+            panel.Children.Add(BuildAddressRow(addr, results, best));
+
+        if (!string.IsNullOrWhiteSpace(server.Note))
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = server.Note,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+        }
+
+        if (!server.IsRecommended)
+        {
+            var del = new HyperlinkButton { Content = "删除这个服务器", FontSize = 11, Padding = new Thickness(0) };
+            del.Click += async (_, _) => await DeleteServerAsync(server);
+            panel.Children.Add(del);
+        }
+        return panel;
+    }
+
+    private UIElement BuildAddressRow(ServerAddress addr,
+        Dictionary<string, ServerPingResult>? results, ServerAddress? best)
+    {
+        var grid = new Grid { ColumnSpacing = 10 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        ServerPingResult? result = null;
+        results?.TryGetValue(addr.DisplayAddress, out result);
+        var dot = new Ellipse
+        {
+            Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center,
+            Fill = new SolidColorBrush(result is null
+                ? ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9)
+                : result.Reachable ? ColorHelper.FromArgb(255, 0x3F, 0xB9, 0x50) : ColorHelper.FromArgb(255, 0xF2, 0x6D, 0x6D))
+        };
+        grid.Children.Add(dot);
+
+        var label = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center
+        };
+        label.Children.Add(new TextBlock
+        {
+            Text = addr.DisplayLabel, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        label.Children.Add(new TextBlock
+        {
+            Text = addr.DisplayAddress, FontSize = 10.5,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(label);
+
+        var status = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center
+        };
+        var muted = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        if (result is null)
+        {
+            status.Children.Add(new TextBlock { Text = "未检测", FontSize = 10.5, Foreground = muted });
+        }
+        else if (result.Reachable)
+        {
+            if (best is not null && ReferenceEquals(best, addr))
+            {
+                status.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(ColorHelper.FromArgb(255, 0x2F, 0x8F, 0x43)),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock { Text = "最优", FontSize = 9, Foreground = new SolidColorBrush(Colors.White) }
+                });
+            }
+            status.Children.Add(new TextBlock
+            {
+                Text = $"{result.LatencyMs} ms", FontSize = 10.5, FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B))
+            });
+            if (!string.IsNullOrWhiteSpace(result.VersionName))
+                status.Children.Add(new TextBlock { Text = result.VersionName, FontSize = 10, Foreground = muted });
+        }
+        else
+        {
+            status.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(result.Error) ? "不可达" : result.Error,
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD))
+            });
+        }
+        Grid.SetColumn(status, 2);
+        grid.Children.Add(status);
+        return new Border { Child = grid, Padding = new Thickness(0, 2, 0, 2) };
+    }
+
+    // ------------------------------------------------------------------ detection
+
+    /// <summary>只检测、不进入。</summary>
+    private async Task DetectOneAsync(GameServer server)
+    {
+        if (_busyServers.Contains(server.Id) || _entering) return;
+        _busyServers.Add(server.Id);
+        try
+        {
+            var results = await ServerPingService.PingAllAsync(server);
+            _results[server.Id] = results;
+            Rebuild();
+            var best = ServerPingService.PickBest(server, results);
+            if (best is null)
+                _shell.Toast("检测完成", $"{server.Name}：所有线路均未响应。", ToastKind.Error);
+            else
+                _shell.Toast("检测完成", $"最优线路：{best.DisplayLabel} · {results[best.DisplayAddress].LatencyMs} ms", ToastKind.Success);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("检测服务器失败", ex);
+            _shell.Toast("检测失败", ex.Message, ToastKind.Error);
+        }
+        finally
+        {
+            _busyServers.Remove(server.Id);
+        }
+    }
+
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detectingAll) return;
+        _detectingAll = true;
+        RefreshButton.IsEnabled = false;
+        try
+        {
+            var servers = Servers;
+            foreach (var s in servers)
+                _results[s.Id] = await ServerPingService.PingAllAsync(s);
+            Rebuild();
+            var reachable = servers.Sum(s => _results[s.Id].Values.Count(x => x.Reachable));
+            var total = servers.Sum(s => s.Addresses.Count);
+            _shell.Toast("检测完成", $"{reachable}/{total} 条线路可用", reachable > 0 ? ToastKind.Success : ToastKind.Error);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("检测全部服务器失败", ex);
+            _shell.Toast("检测失败", ex.Message, ToastKind.Error);
+        }
+        finally
+        {
+            _detectingAll = false;
+            RefreshButton.IsEnabled = true;
+        }
+    }
+
+    // ------------------------------------------------------------------ one-click enter
+
+    private async Task EnterServerAsync(GameServer server, ServerAddress? forced)
+    {
+        if (_entering) return;
+        _entering = true;
+        try
+        {
+            var (_, results) = await ServerActions.EnterAsync(_state, _shell, server, forced);
+            if (results.Count > 0) _results[server.Id] = results;
+            Rebuild();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("进入服务器失败", ex);
+            await _shell.ShowMessageAsync("进入服务器失败", ex.Message);
+        }
+        finally
+        {
+            _entering = false;
+        }
+    }
+
+    // ------------------------------------------------------------------ add / delete server
+
+    private async void AddServer_Click(object sender, RoutedEventArgs e)
+    {
+        var nameBox = new TextBox { Header = "服务器名称", PlaceholderText = "例如：我的生存服", FontSize = 12.5 };
+        var addrBox = new TextBox
+        {
+            Header = "线路地址（每行一条，可多条）",
+            PlaceholderText = "地址 或 地址 线路名，例如：frp-tip.com:46810 南方移动通道",
+            FontSize = 12.5, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            MinHeight = 110, MaxHeight = 200
+        };
+        var noteBox = new TextBox
+        {
+            Header = "备注（可选）", PlaceholderText = "例如：Java 群组服，群昵称改为 MC 用户名", FontSize = 12.5
+        };
+        var errorText = new TextBlock
+        {
+            FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed,
+            Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD))
+        };
+        var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
+        panel.Children.Add(nameBox);
+        panel.Children.Add(addrBox);
+        panel.Children.Add(noteBox);
+        panel.Children.Add(errorText);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "添加服务器",
+            Content = panel,
+            PrimaryButtonText = "添加",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        dialog.PrimaryButtonClick += (dialogSender, args) =>
+        {
+            errorText.Visibility = Visibility.Collapsed;
+            errorText.Text = "";
+            var name = nameBox.Text.Trim();
+            if (name.Length == 0)
+            {
+                args.Cancel = true;
+                errorText.Text = "请填写服务器名称。";
+                errorText.Visibility = Visibility.Visible;
+                return;
+            }
+            var addresses = ParseAddressLines(addrBox.Text, out var error);
+            if (addresses.Count == 0)
+            {
+                args.Cancel = true;
+                errorText.Text = string.IsNullOrEmpty(error) ? "请至少填写一条线路地址。" : error;
+                errorText.Visibility = Visibility.Visible;
+                return;
+            }
+            var server = new GameServer { Name = name, Note = noteBox.Text.Trim(), Addresses = addresses };
+            _state.Settings.Servers.Add(server);
+            _state.Config.Save();
+            _expanded.Add(server.Id);
+            _ = DetectOneAsync(server);
+        };
+        await dialog.ShowAsync();
+        Rebuild();
+    }
+
+    private static List<ServerAddress> ParseAddressLines(string text, out string error)
+    {
+        error = "";
+        var list = new List<ServerAddress>();
+        foreach (var rawLine in (text ?? "").Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0) continue;
+
+            string label;
+            string addressText;
+            var bar = line.IndexOf('|');
+            if (bar > 0)
+            {
+                label = line[..bar].Trim();
+                addressText = line[(bar + 1)..].Trim();
+            }
+            else
+            {
+                var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && ServerAddress.TryParse(parts[^1], out _))
+                {
+                    addressText = parts[^1];
+                    label = string.Join(" ", parts.Take(parts.Length - 1));
+                }
+                else if (parts.Length >= 2 && ServerAddress.TryParse(parts[0], out _))
+                {
+                    addressText = parts[0];
+                    label = string.Join(" ", parts.Skip(1));
+                }
+                else
+                {
+                    addressText = line;
+                    label = "";
+                }
+            }
+
+            if (!ServerAddress.TryParse(addressText, out var addr))
+            {
+                error = $"地址格式不对：「{line}」（示例：frp-tip.com:46810 或 frp-tip.com:46810 南方移动通道）";
+                return new List<ServerAddress>();
+            }
+            addr.Label = label;
+            list.Add(addr);
+        }
+        return list;
+    }
+
+    private async Task DeleteServerAsync(GameServer server)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "删除服务器",
+            Content = $"确定要从列表中删除「{server.Name}」吗？它的 {server.Addresses.Count} 条线路也会一并移除。",
+            PrimaryButtonText = "删除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        _state.Settings.Servers.RemoveAll(x => x.Id == server.Id);
+        _state.Settings.RecentServers.RemoveAll(x => x.ServerId == server.Id);
+        _state.Config.Save();
+        _results.Remove(server.Id);
+        _expanded.Remove(server.Id);
+        Rebuild();
+    }
+}

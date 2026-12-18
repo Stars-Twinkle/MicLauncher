@@ -1,0 +1,38 @@
+<UserControl x:Class="MicLauncher.Views.ServersPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="ServerEnterButtonStyle" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}"/>
+    </UserControl.Resources>
+    <Grid Margin="32,24,32,24" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid>
+            <StackPanel>
+                <TextBlock Text="服务器" Style="{StaticResource PageTitleStyle}"/>
+                <TextBlock Text="检测线路、一键进入多人游戏服务器；启动前自动检测并选择最优线路。" Style="{StaticResource PageSubtitleStyle}"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="8">
+                <Button x:Name="RefreshButton" Click="Refresh_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE72C;" FontSize="12"/>
+                        <TextBlock Text="全部重新检测" FontSize="11"/>
+                    </StackPanel>
+                </Button>
+                <Button Style="{StaticResource AccentButtonStyle}" Click="AddServer_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE710;" FontSize="11"/>
+                        <TextBlock Text="添加服务器" FontSize="11" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+            <StackPanel x:Name="ServersHost" Spacing="10" Margin="0,0,6,0"/>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

@@ -107,6 +107,8 @@ public sealed class ConfigService
         if (string.IsNullOrWhiteSpace(Settings.UpdateMirror))
             Settings.UpdateMirror = "https://gh-proxy.com/";
         Settings.Accounts ??= new List<Account>();
+        Settings.Servers ??= new List<GameServer>();
+        Settings.RecentServers ??= new List<RecentServer>();
         Settings.LastPlayed ??= new Dictionary<string, DateTime>();
         Settings.FavoriteVersions ??= new List<string>();
         Settings.VersionResources ??= new Dictionary<string, List<string>>();

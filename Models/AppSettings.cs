@@ -43,6 +43,13 @@ public sealed class AppSettings
     public string MiclauncherMsEmail { get; set; } = "";
     public Dictionary<string, DateTime> LastPlayed { get; set; } = new();
     public List<Account> Accounts { get; set; } = new();
+
+    /// <summary>用户自己添加的多人游戏服务器（推荐服务器由 ServerCatalog 提供，不写进配置）。</summary>
+    public List<GameServer> Servers { get; set; } = new();
+
+    /// <summary>最近游玩的服务器（最近在前）：主页展示与「上次连接通道」。</summary>
+    public List<RecentServer> RecentServers { get; set; } = new();
+
     public List<string> FavoriteVersions { get; set; } = new();
     public Dictionary<string, List<string>> VersionResources { get; set; } = new();
     public string Language { get; set; } = "zh-CN";

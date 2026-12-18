@@ -1,0 +1,271 @@
+using System.Text.RegularExpressions;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using MicLauncher.Models;
+
+namespace MicLauncher.Services;
+
+/// <summary>
+/// 服务器检测 → 选最优线路 → 找/装对应原版版本 → 一键进服 的公共流程；
+/// 服务器页与主页的「最近游玩的服务器」都调用这里。
+/// </summary>
+public static class ServerActions
+{
+    private static readonly Regex VersionPattern =
+        new(@"(?<![0-9A-Za-z.])\d{1,2}\.\d{1,2}(?:\.\d{1,2})?(?![0-9A-Za-z.])", RegexOptions.Compiled);
+
+    public static List<GameServer> GetAll(AppSettings settings)
+    {
+        var list = new List<GameServer>();
+        list.AddRange(ServerCatalog.Recommended);
+        if (settings.Servers is not null) list.AddRange(settings.Servers);
+        return list;
+    }
+
+    public static GameServer? Find(AppSettings settings, string serverId)
+        => GetAll(settings).FirstOrDefault(s => string.Equals(s.Id, serverId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>「上次连接通道」文案：最近一次成功进入时用的线路名，没有则「尚未连接」。</summary>
+    public static string LastChannelText(AppSettings settings, GameServer server)
+    {
+        var recent = settings.RecentServers?.FirstOrDefault(x =>
+            string.Equals(x.ServerId, server.Id, StringComparison.OrdinalIgnoreCase));
+        if (recent is null) return "尚未连接";
+        return string.IsNullOrWhiteSpace(recent.AddressLabel) ? recent.ConnectAddress : recent.AddressLabel;
+    }
+
+    /// <summary>
+    /// 从服务器 SLP 的 version.name 里提取 Minecraft 版本候选。
+    /// 优先用官方版本清单做整词匹配（能识别 26.2 这类新版本号、新到旧排序；
+    /// 像 "Velocity 1.7.2-26.2" 这种代理的 version.name 会得到 [26.2, 1.7.2]，默认取 26.2）。
+    /// 清单拉取失败时退回正则。
+    /// </summary>
+    public static async Task<List<string>> VersionCandidatesAsync(AppState state, string? versionName)
+    {
+        if (string.IsNullOrWhiteSpace(versionName)) return new List<string>();
+        try
+        {
+            var manifest = await state.Versions.GetManifestAsync();
+            var all = manifest.Versions;
+            var matched = new List<(string Id, int Index)>();
+            var used = new List<(int Start, int End)>();
+            foreach (var v in all.OrderByDescending(x => x.Id.Length))
+            {
+                var id = v.Id;
+                if (id.Length < 3) continue;
+                var m = Regex.Match(versionName,
+                    "(?<![0-9A-Za-z.])" + Regex.Escape(id) + "(?![0-9A-Za-z.])", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                var start = m.Index;
+                var end = m.Index + m.Length;
+                if (used.Any(s => start < s.End && end > s.Start)) continue;
+                used.Add((start, end));
+                matched.Add((id, all.IndexOf(v)));
+            }
+            if (matched.Count > 0)
+                return matched.OrderBy(x => x.Index).Select(x => x.Id).ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取版本清单失败，回退到正则匹配版本", ex);
+        }
+        return VersionCandidates(versionName);
+    }
+
+    /// <summary>兜底：从 version.name 里按正则提取版本候选。</summary>
+    public static List<string> VersionCandidates(string? versionName)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(versionName)) return result;
+        foreach (Match match in VersionPattern.Matches(versionName))
+            if (!result.Contains(match.Value)) result.Add(match.Value);
+        return result;
+    }
+
+    /// <summary>已安装版本对应的 Minecraft 基础版本号（继承版顺着 InheritsFrom 找；自定义命名再从 Id / 显示名兜底）。</summary>
+    public static string BaseVersionId(InstalledVersion v)
+    {
+        if (!string.IsNullOrWhiteSpace(v.InheritsFrom))
+        {
+            var m = VersionPattern.Match(v.InheritsFrom);
+            if (m.Success) return m.Value;
+        }
+        var fromId = VersionPattern.Match(v.Id ?? "");
+        if (fromId.Success) return fromId.Value;
+        var fromName = VersionPattern.Match(v.DisplayName ?? "");
+        return fromName.Success ? fromName.Value : "";
+    }
+
+    /// <summary>按候选版本在已安装版本里找命中：先精确，再前缀（1.20 命中 1.20.4）。</summary>
+    public static InstalledVersion? FindInstalledMatch(AppState state, IReadOnlyList<string> candidates)
+    {
+        if (candidates.Count == 0) return null;
+        var installed = state.InstalledVersions;
+        foreach (var c in candidates)
+        {
+            var hit = installed.FirstOrDefault(v => BaseVersionId(v).Equals(c, StringComparison.OrdinalIgnoreCase));
+            if (hit is not null) return hit;
+        }
+        foreach (var c in candidates)
+        {
+            var hit = installed.FirstOrDefault(v => BaseVersionId(v).StartsWith(c + ".", StringComparison.OrdinalIgnoreCase));
+            if (hit is not null) return hit;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 「一键进入」：检测所有线路 → 选最优（或指定线路）→ 找已安装的匹配版本
+    /// （没有就弹原生对话框 + ComboBox 让用户选要补的原版，自动下载安装）→ 启动并直接进服。
+    /// </summary>
+    public static async Task<(bool Launched, Dictionary<string, ServerPingResult> Results)> EnterAsync(
+        AppState state, MainWindow shell, GameServer server, ServerAddress? forced = null)
+    {
+        var account = state.SelectedAccount;
+        if (account is null)
+        {
+            shell.Toast("还没有账户", "请先登录 Microsoft 账户，或创建一个离线账户。", ToastKind.Info);
+            await shell.NavigateToAsync("accounts");
+            return (false, new Dictionary<string, ServerPingResult>());
+        }
+
+        shell.Toast("正在检测服务器线路", $"{server.Name} · 共 {server.Addresses.Count} 条线路…", ToastKind.Info);
+        var results = await ServerPingService.PingAllAsync(server);
+        var target = forced ?? ServerPingService.PickBest(server, results);
+        if (target is null)
+        {
+            shell.Toast("没有可用线路", "所有线路均未响应，请稍后重试或展开查看各线路状态。", ToastKind.Error);
+            return (false, results);
+        }
+        results.TryGetValue(target.DisplayAddress, out var probe);
+        Log.Info($"一键进入：{server.Name} → {target.DisplayLabel}（{target.DisplayAddress}）" +
+                 (probe is { Reachable: true } ? $"，{probe.LatencyMs} ms" : ""));
+        if (probe is { Reachable: true })
+            shell.Toast("已选择最优线路", $"{target.DisplayLabel} · {probe.LatencyMs} ms · {probe.VersionName}", ToastKind.Success);
+
+        var version = await ResolveVersionAsync(state, shell, server, probe);
+        if (version is null) return (false, results);
+
+        var launched = await LaunchWorkflow.RunAsync(state, shell, version, server, target);
+        return (launched, results);
+    }
+
+    private static async Task<InstalledVersion?> ResolveVersionAsync(AppState state, MainWindow shell,
+        GameServer server, ServerPingResult? probe)
+    {
+        var candidates = await VersionCandidatesAsync(state, probe?.VersionName);
+        var match = FindInstalledMatch(state, candidates);
+        if (match is not null)
+        {
+            Log.Info($"服务器 {server.Name}（{probe?.VersionName}）命中已安装版本：{match.Id}");
+            return match;
+        }
+
+        // 没有命中：原生 ContentDialog + ComboBox 让用户选要补哪个版本。
+        var options = candidates.Count > 0 ? candidates : await FallbackVersionsAsync(state);
+        if (options.Count == 0)
+        {
+            await shell.ShowMessageAsync("无法确定服务器版本",
+                "服务器没有提供可识别的版本信息，也没有可用的原版版本列表。请检查网络后重试，或先在「版本管理」中安装对应版本。");
+            return null;
+        }
+
+        var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 320 };
+        foreach (var o in options) combo.Items.Add(o);
+        combo.SelectedIndex = 0;
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
+        panel.Children.Add(new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5,
+            LineHeight = 20,
+            Text = $"服务器 {server.Name} 报告的版本：{probe?.VersionName ?? "未知"}。\n" +
+                   "本机没有匹配的已安装版本。请选择要下载安装的原版版本，下载完成后会自动进入服务器："
+        });
+        panel.Children.Add(combo);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = shell.XamlRoot,
+            Title = "选择要安装的游戏版本",
+            Content = panel,
+            PrimaryButtonText = "下载并进入",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var choice = await dialog.ShowAsync();
+        if (choice != ContentDialogResult.Primary) return null;
+        var picked = combo.SelectedItem as string;
+        if (string.IsNullOrWhiteSpace(picked)) return null;
+
+        // 用户在下拉里选的版本可能本就已安装（比如兜底列表里挑到了已装版本）。
+        var already = state.InstalledVersions.FirstOrDefault(v =>
+            v.Id.Equals(picked, StringComparison.OrdinalIgnoreCase) ||
+            BaseVersionId(v).Equals(picked, StringComparison.OrdinalIgnoreCase));
+        if (already is not null) return already;
+
+        return await InstallVanillaAsync(state, shell, picked);
+    }
+
+    private static async Task<List<string>> FallbackVersionsAsync(AppState state)
+    {
+        try
+        {
+            var manifest = await state.Versions.GetManifestAsync();
+            return manifest.Versions.Where(v => v.Type == "release").Select(v => v.Id).Take(20).ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取版本清单失败", ex);
+            return new List<string>();
+        }
+    }
+
+    /// <summary>自动补原版：用现有 InstallVanillaAsync 下载安装，进度进任务列表。</summary>
+    private static async Task<InstalledVersion?> InstallVanillaAsync(AppState state, MainWindow shell, string versionId)
+    {
+        TaskProgressHandle? task = null;
+        try
+        {
+            var summary = await state.Versions.FindSummaryAsync(versionId);
+            task = shell.ShowTaskProgress($"正在为服务器安装 {versionId}", cancelable: true, "正在读取版本信息…");
+            var reporter = new Progress<InstallProgress>(p =>
+            {
+                var size = p.BytesTotal > 0
+                    ? $"{p.BytesDone / 1024d / 1024:0.0} / {p.BytesTotal / 1024d / 1024:0.0} MB"
+                    : "";
+                var speed = p.BytesPerSecond > 0 ? $"  ·  {p.BytesPerSecond / 1024d / 1024:0.0} MB/s" : "";
+                var detail = string.Join("   ", new[] { p.Detail, size, speed }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                task.Report(p.Stage, 5 + Math.Clamp(p.Fraction, 0, 1) * 90, detail);
+            });
+            await state.Versions.InstallVanillaAsync(summary, reporter, task.Token);
+            await state.RefreshVersionsAsync();
+            var installed = state.InstalledVersions.FirstOrDefault(x => x.Id.Equals(versionId, StringComparison.OrdinalIgnoreCase));
+            installed ??= (await state.Versions.ScanInstalledAsync()).FirstOrDefault(x => x.Id.Equals(versionId, StringComparison.OrdinalIgnoreCase));
+            if (installed is null)
+            {
+                task.Fail("安装完成但没有在版本列表里找到这个版本。");
+                return null;
+            }
+            task.Complete("原版版本已安装", installed.DisplayName);
+            shell.Toast("原版版本已安装", installed.DisplayName, ToastKind.Success);
+            return installed;
+        }
+        catch (OperationCanceledException)
+        {
+            task?.Hide();
+            var known = new HashSet<string>(state.InstalledVersions.Select(x => x.Id), StringComparer.OrdinalIgnoreCase);
+            state.Versions.CleanupIncompleteVersions(known);
+            shell.Toast("已取消安装", "没有进入服务器。", ToastKind.Info);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("为服务器安装原版版本失败", ex);
+            task?.Hide();
+            shell.Toast("安装版本失败", ex.Message, ToastKind.Error);
+            return null;
+        }
+    }
+}

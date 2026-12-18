@@ -30,7 +30,7 @@ public sealed class LaunchService
     }
 
     public async Task<LaunchResult> LaunchAsync(InstalledVersion version, Account account,
-        IProgress<string>? status = null, CancellationToken ct = default)
+        IProgress<string>? status = null, CancellationToken ct = default, ServerAddress? server = null)
     {
         if (account.IsMicrosoft)
         {
@@ -85,8 +85,24 @@ public sealed class LaunchService
 
         var classpath = BuildClasspath(resolved);
         var replacements = BuildPlaceholders(resolved, account, launchUuid, gameDir, nativesDir, classpath);
+        // 一键进服：1.20+ 的版本 JSON 自带 --quickPlayMultiplayer ${quickPlayMultiplayer} 占位符，
+        // 赋值后 BuildGameArguments 会自然带上 --quickPlayMultiplayer "host:port"。
+        var quickJoin = server?.ConnectAddress;
+        if (!string.IsNullOrWhiteSpace(quickJoin)) replacements["quickPlayMultiplayer"] = quickJoin;
         var jvmArgs = BuildJvmArguments(resolved, replacements, nativesDir);
         var gameArgs = BuildGameArguments(resolved, replacements);
+        if (!string.IsNullOrWhiteSpace(quickJoin) && !gameArgs.Contains("--quickPlayMultiplayer"))
+        {
+            // 1.6.1 ~ 1.19.x：旧版直连参数（1.20 / 23w14a 起被移除）。
+            // 没写端口就不带 --port，保留默认端口 / SRV 解析。
+            gameArgs.Add("--server");
+            gameArgs.Add(server!.Host);
+            if (server.ExplicitPort)
+            {
+                gameArgs.Add("--port");
+                gameArgs.Add(server.Port.ToString());
+            }
+        }
 
         var logPath = Path.Combine(gameDir, "logs", $"mic-{DateTime.Now:yyyyMMdd-HHmmss}.log");
         var all = new List<string>(jvmArgs);
