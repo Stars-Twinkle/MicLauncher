@@ -38,40 +38,50 @@ public static class ServerActions
     /// 从服务器 SLP 的 version.name 里提取 Minecraft 版本候选。
     /// 优先用官方版本清单做整词匹配（能识别 26.2 这类新版本号、新到旧排序；
     /// 像 "Velocity 1.7.2-26.2" 这种代理的 version.name 会得到 [26.2, 1.7.2]，默认取 26.2）。
-    /// 清单拉取失败时退回正则。
+    /// 清单拉取失败会强刷重试一次；仍失败才退回正则（按出现位置倒序，让 26.2 排在 1.7.2 前面）。
     /// </summary>
     public static async Task<List<string>> VersionCandidatesAsync(AppState state, string? versionName)
     {
         if (string.IsNullOrWhiteSpace(versionName)) return new List<string>();
-        try
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            var manifest = await state.Versions.GetManifestAsync();
-            var all = manifest.Versions;
-            var matched = new List<(string Id, int Index)>();
-            var used = new List<(int Start, int End)>();
-            foreach (var v in all.OrderByDescending(x => x.Id.Length))
+            try
             {
-                var id = v.Id;
-                if (id.Length < 3) continue;
-                var m = Regex.Match(versionName,
-                    "(?<![0-9A-Za-z.])" + Regex.Escape(id) + "(?![0-9A-Za-z.])", RegexOptions.IgnoreCase);
-                if (!m.Success) continue;
-                var start = m.Index;
-                var end = m.Index + m.Length;
-                if (used.Any(s => start < s.End && end > s.Start)) continue;
-                used.Add((start, end));
-                matched.Add((id, all.IndexOf(v)));
+                var manifest = await state.Versions.GetManifestAsync(force: attempt == 1);
+                var fromManifest = MatchManifestVersions(manifest, versionName);
+                if (fromManifest.Count > 0) return fromManifest;
+                break; // 清单能拿到但一条都没匹配上：不再重试，走正则兜底
             }
-            if (matched.Count > 0)
-                return matched.OrderBy(x => x.Index).Select(x => x.Id).ToList();
+            catch (Exception ex)
+            {
+                Log.Warn($"读取版本清单失败（第 {attempt + 1} 次）", ex);
+            }
         }
-        catch (Exception ex)
-        {
-            Log.Warn("读取版本清单失败，回退到正则匹配版本", ex);
-        }
-        return VersionCandidates(versionName);
+        var fallback = VersionCandidates(versionName);
+        fallback.Reverse(); // 按出现位置倒序："Velocity 1.7.2-26.2" → 26.2 在前
+        return fallback;
     }
 
+    private static List<string> MatchManifestVersions(VersionManifest manifest, string versionName)
+    {
+        var all = manifest.Versions;
+        var matched = new List<(string Id, int Index)>();
+        var used = new List<(int Start, int End)>();
+        foreach (var v in all.OrderByDescending(x => x.Id.Length))
+        {
+            var id = v.Id;
+            if (id.Length < 3) continue;
+            var m = Regex.Match(versionName,
+                "(?<![0-9A-Za-z.])" + Regex.Escape(id) + "(?![0-9A-Za-z.])", RegexOptions.IgnoreCase);
+            if (!m.Success) continue;
+            var start = m.Index;
+            var end = m.Index + m.Length;
+            if (used.Any(s => start < s.End && end > s.Start)) continue;
+            used.Add((start, end));
+            matched.Add((id, all.IndexOf(v)));
+        }
+        return matched.OrderBy(x => x.Index).Select(x => x.Id).ToList();
+    }
     /// <summary>兜底：从 version.name 里按正则提取版本候选。</summary>
     public static List<string> VersionCandidates(string? versionName)
     {
@@ -119,7 +129,9 @@ public static class ServerActions
     /// （没有就弹原生对话框 + ComboBox 让用户选要补的原版，自动下载安装）→ 启动并直接进服。
     /// </summary>
     public static async Task<(bool Launched, Dictionary<string, ServerPingResult> Results)> EnterAsync(
-        AppState state, MainWindow shell, GameServer server, ServerAddress? forced = null)
+        AppState state, MainWindow shell, GameServer server, ServerAddress? forced = null,
+        Action<ServerAddress, ServerPingResult>? onResult = null,
+        Action<Dictionary<string, ServerPingResult>>? onDetected = null)
     {
         var account = state.SelectedAccount;
         if (account is null)
@@ -129,8 +141,11 @@ public static class ServerActions
             return (false, new Dictionary<string, ServerPingResult>());
         }
 
-        shell.Toast("正在检测服务器线路", $"{server.Name} · 共 {server.Addresses.Count} 条线路…", ToastKind.Info);
-        var results = await ServerPingService.PingAllAsync(server);
+        // 服务器页会传入逐条回调，在行内实时显示「检测中… → 可达 XX ms / 超时」；其他入口才弹 toast。
+        if (onResult is null)
+            shell.Toast("正在检测服务器线路", $"{server.Name} · 共 {server.Addresses.Count} 条线路…", ToastKind.Info);
+        var results = await ServerPingService.PingAllAsync(server, onResult);
+        onDetected?.Invoke(results);
         var target = forced ?? ServerPingService.PickBest(server, results);
         if (target is null)
         {
@@ -264,6 +279,13 @@ public static class ServerActions
         {
             Log.Error("为服务器安装原版版本失败", ex);
             task?.Hide();
+            // 失败时清掉本次留下的半成品版本目录（带 .mic-installing 标记的才是未完成安装）。
+            try
+            {
+                var dir = state.Versions.VersionDirectory(versionId);
+                if (File.Exists(Path.Combine(dir, ".mic-installing"))) Directory.Delete(dir, true);
+            }
+            catch { /* 清理失败不影响提示 */ }
             shell.Toast("安装版本失败", ex.Message, ToastKind.Error);
             return null;
         }
