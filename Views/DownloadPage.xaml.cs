@@ -550,7 +550,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 BreadcrumbBar.Children.Add(new TextBlock
                 {
                     Text = label, FontSize = 26, FontWeight = FontWeights.SemiBold,
-                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0)
+                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 2)
                 });
             }
             else

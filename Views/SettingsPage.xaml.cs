@@ -1,6 +1,10 @@
 using System.Diagnostics;
+using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using MicLauncher.Services;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
@@ -16,6 +20,9 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private bool _updateInstalling;
     private bool _javaInstalling;
     private ClientIdProfile? _currentProfile;
+    private SettingsSection _section = SettingsSection.Root;
+
+    private enum SettingsSection { Root, Game, Download, Update, MsLogin, Behavior, About }
 
     public SettingsPage()
     {
@@ -26,6 +33,8 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
 
     public Task OnShownAsync()
     {
+        ApplySectionVisibility();
+        BuildBreadcrumb();
         LoadValues();
         return Task.CompletedTask;
     }
@@ -534,5 +543,135 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex) { _shell.Toast("无法打开网页", ex.Message, ToastKind.Error); }
+    }
+
+    // ---------------- 设置页层级导航：Windows 设置风格面包屑（设置 › 分类） ----------------
+
+    private void RootItem_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string tag) return;
+        var target = tag switch
+        {
+            "game" => SettingsSection.Game,
+            "download" => SettingsSection.Download,
+            "update" => SettingsSection.Update,
+            "mslogin" => SettingsSection.MsLogin,
+            "behavior" => SettingsSection.Behavior,
+            "about" => SettingsSection.About,
+            _ => SettingsSection.Root
+        };
+        if (target != _section) GoToSection(target);
+    }
+
+    private void Breadcrumb_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is string tag && tag == "root" && _section != SettingsSection.Root)
+            GoToSection(SettingsSection.Root);
+    }
+
+    private void GoToSection(SettingsSection section)
+    {
+        _section = section;
+        ApplySectionVisibility();
+        BuildBreadcrumb();
+        AnimateIn(CurrentSectionElement());
+    }
+
+    private FrameworkElement CurrentSectionElement() => _section switch
+    {
+        SettingsSection.Game => GameSection,
+        SettingsSection.Download => DownloadSection,
+        SettingsSection.Update => UpdateSection,
+        SettingsSection.MsLogin => MsLoginSection,
+        SettingsSection.Behavior => BehaviorSection,
+        SettingsSection.About => AboutSection,
+        _ => SettingsRootView
+    };
+
+    /// <summary>按当前层级统一设置根列表与六个子页的可见性（同一时刻只显示一页）。</summary>
+    private void ApplySectionVisibility()
+    {
+        SettingsRootView.Visibility = _section == SettingsSection.Root ? Visibility.Visible : Visibility.Collapsed;
+        GameSection.Visibility = _section == SettingsSection.Game ? Visibility.Visible : Visibility.Collapsed;
+        DownloadSection.Visibility = _section == SettingsSection.Download ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSection.Visibility = _section == SettingsSection.Update ? Visibility.Visible : Visibility.Collapsed;
+        MsLoginSection.Visibility = _section == SettingsSection.MsLogin ? Visibility.Visible : Visibility.Collapsed;
+        BehaviorSection.Visibility = _section == SettingsSection.Behavior ? Visibility.Visible : Visibility.Collapsed;
+        AboutSection.Visibility = _section == SettingsSection.About ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 重建面包屑：根级显示「设置」；子页显示「设置 › 分类名」。
+    /// 「设置」是可点按钮（回分类列表），当前分类是普通文本；没有单独的返回按钮。
+    /// </summary>
+    private void BuildBreadcrumb()
+    {
+        BreadcrumbBar.Children.Clear();
+        var label = _section switch
+        {
+            SettingsSection.Game => "游戏",
+            SettingsSection.Download => "下载",
+            SettingsSection.Update => "更新",
+            SettingsSection.MsLogin => "Microsoft 登录",
+            SettingsSection.Behavior => "行为",
+            SettingsSection.About => "关于",
+            _ => ""
+        };
+        if (_section == SettingsSection.Root)
+        {
+            BreadcrumbBar.Children.Add(new TextBlock
+            {
+                Text = "设置", FontSize = 26, FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 2)
+            });
+            return;
+        }
+
+        var rootButton = new Button
+        {
+            Content = "设置", Tag = "root", FontSize = 26, FontWeight = FontWeights.SemiBold,
+            Padding = new Thickness(6, 0, 6, 2), MinWidth = 0, MinHeight = 0,
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(6), VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(rootButton, "返回设置");
+        rootButton.Click += Breadcrumb_Click;
+        BreadcrumbBar.Children.Add(rootButton);
+        BreadcrumbBar.Children.Add(new FontIcon
+        {
+            Glyph = "\uE76C", FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            Margin = new Thickness(4, 5, 4, 0)
+        });
+        BreadcrumbBar.Children.Add(new TextBlock
+        {
+            Text = label, FontSize = 26, FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 2)
+        });
+    }
+
+    private static void AnimateIn(FrameworkElement element)
+    {
+        element.Opacity = 0;
+        var transform = element.RenderTransform as TranslateTransform ?? new TranslateTransform();
+        element.RenderTransform = transform;
+        var storyboard = new Storyboard();
+        var fade = new DoubleAnimation
+        {
+            From = 0, To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(fade, element);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var slide = new DoubleAnimation
+        {
+            From = 18, To = 0, Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(slide, transform);
+        Storyboard.SetTargetProperty(slide, "X");
+        storyboard.Children.Add(fade);
+        storyboard.Children.Add(slide);
+        storyboard.Begin();
     }
 }
