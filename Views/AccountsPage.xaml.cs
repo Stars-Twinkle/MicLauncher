@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Media.Animation;
 using MicLauncher.Models;
 using MicLauncher.Services;
 using Windows.ApplicationModel.DataTransfer;
@@ -24,6 +25,9 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     private CancellationTokenSource? _loginCts;
     private bool _loginCompleted;
     private bool _mlAuthBusy;
+    private AccountsSection _section = AccountsSection.Root;
+
+    private enum AccountsSection { Root, Ml, Microsoft, Offline, AccountsList }
 
     public AccountsPage()
     {
@@ -32,6 +36,8 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
 
     public async Task OnShownAsync()
     {
+        ApplySectionVisibility();
+        BuildBreadcrumb();
         RebuildAccounts();
         RefreshMlAccount();
         if (_state.MlAuth.HasSession)
@@ -50,6 +56,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     {
         AccountPanel.Children.Clear();
         AccountCount.Text = $"{_state.Accounts.Count} 个账户";
+        RootAccountsDesc.Text = $"{_state.Accounts.Count} 个账户  ·  查看与管理已添加的账户";
         EmptyAccountCard.Visibility = _state.Accounts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ClientIdNotice.IsOpen = _state.Accounts.Any(x => x.IsMicrosoft &&
             string.IsNullOrWhiteSpace(x.ClientId));
@@ -487,13 +494,14 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
 
     private void RefreshMlAccount()
     {
-        if (_state.MlAuth.IsSignedIn)
+        var signedIn = _state.MlAuth.IsSignedIn;
+        if (signedIn)
         {
             var displayName = _state.MlAuth.DisplayName;
             var email = _state.MlAuth.Email;
             MlCardTitle.Text = displayName.Length > 0 ? displayName : "未设置昵称";
-            MlCardSubtitle.Text = email + "  ·  可管理昵称与头像";
-            MlPrimaryButtonText.Text = "账号管理";
+            MlCardSubtitle.Text = email;
+            MlPrimaryButton.Visibility = Visibility.Collapsed;
             MlAvatar.Visibility = Visibility.Visible;
             MlAvatar.DisplayName = displayName.Length > 0 ? displayName : email;
             try
@@ -505,24 +513,29 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             {
                 MlAvatar.ProfilePicture = null;
             }
+            MlSettingsCard.Visibility = Visibility.Visible;
+            MlSignedOutHint.Visibility = Visibility.Collapsed;
+            MlNickBox.Text = displayName;
+            RootMlDesc.Text = (displayName.Length > 0 ? displayName : email) + "  ·  点击进入账号设置";
         }
         else
         {
             MlCardTitle.Text = "登录 MicLauncher 账号";
             MlCardSubtitle.Text = "用邮箱 + 密码登录 miclauncher.cn 账号，不打开浏览器；登录后可设置昵称、头像。";
+            MlPrimaryButton.Visibility = Visibility.Visible;
             MlPrimaryButtonText.Text = "登录 MicLauncher 账号";
             MlAvatar.Visibility = Visibility.Collapsed;
             MlAvatar.DisplayName = "M";
             MlAvatar.ProfilePicture = null;
+            MlSettingsCard.Visibility = Visibility.Collapsed;
+            MlSignedOutHint.Visibility = Visibility.Visible;
+            MlNickBox.Text = "";
+            ShowMlMessage("", true);
+            RootMlDesc.Text = "登录 miclauncher.cn 账号，设置昵称与头像。";
         }
     }
 
-    private async void MlPrimary_Click(object sender, RoutedEventArgs e)
-    {
-        if (_state.MlAuth.IsSignedIn) await ShowMlManageDialogAsync();
-        else await ShowMlLoginDialogAsync();
-    }
-
+    private async void MlPrimary_Click(object sender, RoutedEventArgs e) => await ShowMlLoginDialogAsync();
     private async Task ShowMlLoginDialogAsync()
     {
         if (_mlAuthBusy) return;
@@ -619,210 +632,264 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
         await dialog.ShowAsync();
     }
 
-    private async Task ShowMlManageDialogAsync()
+    // ---- 账户 › MicLauncher 账户：登录后的昵称 / 头像 / 退出登录直接在本页设置 ----
+
+    private void ShowMlMessage(string text, bool ok)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            MlMessage.Visibility = Visibility.Collapsed;
+            MlMessage.Text = "";
+            return;
+        }
+        MlMessage.Text = text;
+        MlMessage.Foreground = new SolidColorBrush(ok
+            ? ColorHelper.FromArgb(255, 0x8F, 0xE0, 0x9B)
+            : ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD));
+        MlMessage.Visibility = Visibility.Visible;
+    }
+
+    private void MlNickSave_Click(object sender, RoutedEventArgs e) => _ = DoMlSaveNicknameAsync();
+
+    private void MlAvatar_Click(object sender, RoutedEventArgs e) => _ = DoMlChangeAvatarAsync();
+
+    private void MlLogout_Click(object sender, RoutedEventArgs e) => _ = DoMlLogoutAsync();
+
+    private async Task DoMlSaveNicknameAsync()
     {
         if (_mlAuthBusy) return;
-        var avatar = new PersonPicture { Width = 56, Height = 56 };
-        var nameText = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
-        var emailText = new TextBlock
+        var name = MlNickBox.Text.Trim();
+        if (name.Length < 1 || name.Length > 24)
         {
-            FontSize = 12,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-        };
-        var nickBox = new TextBox { PlaceholderText = "昵称（1–24 个字符）", FontSize = 13, MaxLength = 24, Header = "昵称" };
-        var statusText = new TextBlock
-        {
-            FontSize = 12, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed,
-            Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8F, 0xE0, 0x9B))
-        };
-        var saveNick = new Button { Content = "保存昵称", Height = 32, Padding = new Thickness(14, 0, 14, 0) };
-        var changeAvatar = new Button { Content = "更换头像", Height = 32, Padding = new Thickness(14, 0, 14, 0) };
-        var logout = new Button { Content = "退出登录", Height = 32, Padding = new Thickness(14, 0, 14, 0) };
-
-        void Sync()
-        {
-            var dn = _state.MlAuth.DisplayName;
-            avatar.DisplayName = dn.Length > 0 ? dn : _state.MlAuth.Email;
-            try
-            {
-                var url = _state.MlAuth.AvatarUrl;
-                avatar.ProfilePicture = string.IsNullOrEmpty(url) ? null : new BitmapImage(new Uri(url));
-            }
-            catch
-            {
-                avatar.ProfilePicture = null;
-            }
-            nameText.Text = dn.Length > 0 ? dn : "未设置昵称";
-            emailText.Text = _state.MlAuth.Email;
-            nickBox.Text = dn;
+            ShowMlMessage("昵称长度需为 1–24 个字符。", false);
+            return;
         }
-        void SetStatus(string text, bool ok)
+        _mlAuthBusy = true;
+        MlNickSaveButton.IsEnabled = false;
+        ShowMlMessage("正在保存昵称…", true);
+        try
         {
-            if (string.IsNullOrEmpty(text))
+            var result = await _state.MlAuth.UpdateProfileAsync(displayName: name);
+            if (result.Ok)
             {
-                statusText.Visibility = Visibility.Collapsed;
-                return;
+                RefreshMlAccount();
+                ShowMlMessage("昵称已更新。", true);
+                _shell.Toast("昵称已更新", name, ToastKind.Success);
             }
-            statusText.Text = text;
-            statusText.Foreground = new SolidColorBrush(ok
-                ? ColorHelper.FromArgb(255, 0x8F, 0xE0, 0x9B)
-                : ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD));
-            statusText.Visibility = Visibility.Visible;
+            else
+            {
+                ShowMlMessage(result.Error ?? "昵称保存失败，请稍后再试。", false);
+                if (!_state.MlAuth.HasSession) RefreshMlAccount();
+            }
         }
-        Sync();
-
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        header.Children.Add(avatar);
-        var ids = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-        ids.Children.Add(nameText);
-        ids.Children.Add(emailText);
-        header.Children.Add(ids);
-
-        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        btnRow.Children.Add(saveNick);
-        btnRow.Children.Add(changeAvatar);
-        btnRow.Children.Add(logout);
-
-        var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
-        panel.Children.Add(header);
-        panel.Children.Add(nickBox);
-        panel.Children.Add(btnRow);
-        panel.Children.Add(statusText);
-
-        var dialog = new ContentDialog
+        catch (Exception ex)
         {
-            XamlRoot = _shell.XamlRoot,
-            Title = "MicLauncher 账号",
-            Content = panel,
-            CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.None
-        };
-
-        saveNick.Click += async (_, _) =>
+            Log.Warn("保存 MicLauncher 昵称失败", ex);
+            ShowMlMessage("无法连接账号服务器（auth.miclauncher.cn），请检查网络后重试。", false);
+        }
+        finally
         {
-            if (_mlAuthBusy) return;
-            var name = nickBox.Text.Trim();
-            if (name.Length < 1 || name.Length > 24)
+            _mlAuthBusy = false;
+            MlNickSaveButton.IsEnabled = true;
+        }
+    }
+
+    private async Task DoMlChangeAvatarAsync()
+    {
+        if (_mlAuthBusy) return;
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+        picker.FileTypeFilter.Add(".png");
+        picker.FileTypeFilter.Add(".jpg");
+        picker.FileTypeFilter.Add(".jpeg");
+        picker.FileTypeFilter.Add(".webp");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_shell));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+        byte[] bytes;
+        try
+        {
+            if (new FileInfo(file.Path).Length > 2 * 1024 * 1024)
             {
-                SetStatus("昵称长度需为 1–24 个字符。", false);
+                ShowMlMessage("头像文件太大（最大 2 MB）。", false);
                 return;
             }
-            _mlAuthBusy = true;
-            saveNick.IsEnabled = false;
-            SetStatus("正在保存昵称…", true);
-            try
-            {
-                var r = await _state.MlAuth.UpdateProfileAsync(displayName: name);
-                if (r.Ok)
-                {
-                    Sync();
-                    RefreshMlAccount();
-                    SetStatus("昵称已更新。", true);
-                    _shell.Toast("昵称已更新", name, ToastKind.Success);
-                }
-                else
-                {
-                    SetStatus(r.Error ?? "昵称保存失败，请稍后再试。", false);
-                    if (!_state.MlAuth.HasSession) { dialog.Hide(); RefreshMlAccount(); }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("保存 MicLauncher 昵称失败", ex);
-                SetStatus("无法连接账号服务器，请检查网络后重试。", false);
-            }
-            finally
-            {
-                _mlAuthBusy = false;
-                saveNick.IsEnabled = true;
-            }
-        };
-
-        changeAvatar.Click += async (_, _) =>
+            bytes = await File.ReadAllBytesAsync(file.Path);
+        }
+        catch (Exception ex)
         {
-            if (_mlAuthBusy) return;
-            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
-            picker.FileTypeFilter.Add(".png");
-            picker.FileTypeFilter.Add(".jpg");
-            picker.FileTypeFilter.Add(".jpeg");
-            picker.FileTypeFilter.Add(".webp");
-            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_shell));
-            var file = await picker.PickSingleFileAsync();
-            if (file is null) return;
-            byte[] bytes;
-            try
-            {
-                if (new FileInfo(file.Path).Length > 2 * 1024 * 1024)
-                {
-                    SetStatus("头像文件太大（最大 2 MB）。", false);
-                    return;
-                }
-                bytes = await File.ReadAllBytesAsync(file.Path);
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("读取头像文件失败", ex);
-                SetStatus("无法读取这张图片，请换一张试试。", false);
-                return;
-            }
-            _mlAuthBusy = true;
-            changeAvatar.IsEnabled = false;
-            SetStatus("正在上传头像…", true);
-            try
-            {
-                var r = await _state.MlAuth.UpdateProfileAsync(avatarBytes: bytes);
-                if (r.Ok)
-                {
-                    Sync();
-                    RefreshMlAccount();
-                    SetStatus("头像已更新。", true);
-                    _shell.Toast("头像已更新", "", ToastKind.Success);
-                }
-                else
-                {
-                    SetStatus(r.Error ?? "头像上传失败，请稍后再试。", false);
-                    if (!_state.MlAuth.HasSession) { dialog.Hide(); RefreshMlAccount(); }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("上传 MicLauncher 头像失败", ex);
-                SetStatus("无法连接账号服务器，请检查网络后重试。", false);
-            }
-            finally
-            {
-                _mlAuthBusy = false;
-                changeAvatar.IsEnabled = true;
-            }
-        };
-
-        logout.Click += async (_, _) =>
+            Log.Warn("读取头像文件失败", ex);
+            ShowMlMessage("无法读取这张图片，请换一张试试。", false);
+            return;
+        }
+        _mlAuthBusy = true;
+        MlAvatarButton.IsEnabled = false;
+        ShowMlMessage("正在上传头像…", true);
+        try
         {
-            if (_mlAuthBusy) return;
-            _mlAuthBusy = true;
-            logout.IsEnabled = false;
-            SetStatus("正在退出…", true);
-            try
+            var result = await _state.MlAuth.UpdateProfileAsync(avatarBytes: bytes);
+            if (result.Ok)
             {
-                await _state.MlAuth.LogoutAsync();
-                dialog.Hide();
                 RefreshMlAccount();
-                _shell.Toast("已退出 MicLauncher 账号", "", ToastKind.Info);
+                ShowMlMessage("头像已更新。", true);
+                _shell.Toast("头像已更新", "", ToastKind.Success);
             }
-            catch (Exception ex)
+            else
             {
-                Log.Warn("退出 MicLauncher 账号失败", ex);
-                dialog.Hide();
-                RefreshMlAccount();
+                ShowMlMessage(result.Error ?? "头像上传失败，请稍后再试。", false);
+                if (!_state.MlAuth.HasSession) RefreshMlAccount();
             }
-            finally
-            {
-                _mlAuthBusy = false;
-                logout.IsEnabled = true;
-            }
-        };
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("上传 MicLauncher 头像失败", ex);
+            ShowMlMessage("无法连接账号服务器（auth.miclauncher.cn），请检查网络后重试。", false);
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlAvatarButton.IsEnabled = true;
+        }
+    }
 
-        await dialog.ShowAsync();
+    private async Task DoMlLogoutAsync()
+    {
+        if (_mlAuthBusy) return;
+        _mlAuthBusy = true;
+        MlLogoutButton.IsEnabled = false;
+        ShowMlMessage("正在退出…", true);
+        try
+        {
+            await _state.MlAuth.LogoutAsync();
+            RefreshMlAccount();
+            _shell.Toast("已退出 MicLauncher 账号", "", ToastKind.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("退出 MicLauncher 账号失败", ex);
+            RefreshMlAccount();
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlLogoutButton.IsEnabled = true;
+        }
+    }
+
+    // ---------------- 账户页层级导航：Windows 设置风格面包屑（账户 › 分类） ----------------
+
+    private void RootItem_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string tag) return;
+        var target = tag switch
+        {
+            "ml" => AccountsSection.Ml,
+            "microsoft" => AccountsSection.Microsoft,
+            "offline" => AccountsSection.Offline,
+            "accounts" => AccountsSection.AccountsList,
+            _ => AccountsSection.Root
+        };
+        if (target != _section) GoToSection(target);
+    }
+
+    private void Breadcrumb_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is string tag && tag == "root" && _section != AccountsSection.Root)
+            GoToSection(AccountsSection.Root);
+    }
+
+    private void GoToSection(AccountsSection section)
+    {
+        _section = section;
+        ApplySectionVisibility();
+        BuildBreadcrumb();
+        AnimateIn(CurrentSectionElement());
+    }
+
+    private FrameworkElement CurrentSectionElement() => _section switch
+    {
+        AccountsSection.Ml => MlSection,
+        AccountsSection.Microsoft => MicrosoftSection,
+        AccountsSection.Offline => OfflineSection,
+        AccountsSection.AccountsList => AccountsListSection,
+        _ => AccountsRootView
+    };
+
+    private void ApplySectionVisibility()
+    {
+        AccountsRootView.Visibility = _section == AccountsSection.Root ? Visibility.Visible : Visibility.Collapsed;
+        MlSection.Visibility = _section == AccountsSection.Ml ? Visibility.Visible : Visibility.Collapsed;
+        MicrosoftSection.Visibility = _section == AccountsSection.Microsoft ? Visibility.Visible : Visibility.Collapsed;
+        OfflineSection.Visibility = _section == AccountsSection.Offline ? Visibility.Visible : Visibility.Collapsed;
+        AccountsListSection.Visibility = _section == AccountsSection.AccountsList ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BuildBreadcrumb()
+    {
+        BreadcrumbBar.Children.Clear();
+        var label = _section switch
+        {
+            AccountsSection.Ml => "MicLauncher 账户",
+            AccountsSection.Microsoft => "Microsoft 正版登录",
+            AccountsSection.Offline => "离线账户",
+            AccountsSection.AccountsList => "账户列表",
+            _ => ""
+        };
+        if (_section == AccountsSection.Root)
+        {
+            BreadcrumbBar.Children.Add(new TextBlock
+            {
+                Text = "账户", FontSize = 26, FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 2)
+            });
+            return;
+        }
+
+        var rootButton = new Button
+        {
+            Content = "账户", Tag = "root", FontSize = 26, FontWeight = FontWeights.SemiBold,
+            Padding = new Thickness(6, 0, 6, 2), MinWidth = 0, MinHeight = 0,
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(6), VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(rootButton, "返回账户");
+        rootButton.Click += Breadcrumb_Click;
+        BreadcrumbBar.Children.Add(rootButton);
+        BreadcrumbBar.Children.Add(new FontIcon
+        {
+            Glyph = "\uE76C", FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            Margin = new Thickness(4, 5, 4, 0)
+        });
+        BreadcrumbBar.Children.Add(new TextBlock
+        {
+            Text = label, FontSize = 26, FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 2)
+        });
+    }
+
+    private static void AnimateIn(FrameworkElement element)
+    {
+        element.Opacity = 0;
+        var transform = element.RenderTransform as TranslateTransform ?? new TranslateTransform();
+        element.RenderTransform = transform;
+        var storyboard = new Storyboard();
+        var fade = new DoubleAnimation
+        {
+            From = 0, To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(fade, element);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var slide = new DoubleAnimation
+        {
+            From = 18, To = 0, Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(slide, transform);
+        Storyboard.SetTargetProperty(slide, "X");
+        storyboard.Children.Add(fade);
+        storyboard.Children.Add(slide);
+        storyboard.Begin();
     }
     private void OpenUrl(string? url)
     {
