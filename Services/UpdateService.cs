@@ -242,7 +242,7 @@ public sealed class UpdateService
         {
             Log.Warn($"检查更新失败：{OfficialLatestApi}", ex);
             throw new InvalidOperationException(
-                "无法连接到官网更新服务器（miclauncher.cn）。可在设置里切换到 GitHub 源后重试。\n" + ex.Message, ex);
+                "无法连接到官网更新服务器。可在设置里切换到 GitHub 源后重试。\n" + ex.Message, ex);
         }
     }
 

@@ -61,7 +61,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             ThreadsBox.Value = Math.Clamp(s.DownloadThreads, 4, 64);
             SourceCombo.SelectedIndex = s.DownloadSource == "BMCLAPI" ? 1 : 0;
 
-            var updateTag = s.UpdateSource is "Mirror" or "Official" ? s.UpdateSource : "GitHub";
+            var updateTag = s.UpdateSource is "GitHub" or "Mirror" ? s.UpdateSource : "Official";
             UpdateSourceCombo.SelectedItem = UpdateSourceCombo.Items.OfType<ComboBoxItem>()
                 .FirstOrDefault(x => (string?)x.Tag == updateTag);
             UpdateMirrorBox.Text = s.UpdateMirror;
@@ -98,7 +98,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private void UpdateSource_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
-        var tag = (UpdateSourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "GitHub";
+        var tag = (UpdateSourceCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Official";
         _state.Settings.UpdateSource = tag;
         UpdateMirrorBox.Visibility = tag == "Mirror" ? Visibility.Visible : Visibility.Collapsed;
         InstallUpdateButton.Visibility = Visibility.Collapsed;

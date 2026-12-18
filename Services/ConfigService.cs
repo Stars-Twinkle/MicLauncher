@@ -103,7 +103,7 @@ public sealed class ConfigService
         if (Settings.DownloadSource is not ("Official" or "BMCLAPI"))
             Settings.DownloadSource = "Official";
         if (Settings.UpdateSource is not ("GitHub" or "Mirror" or "Official"))
-            Settings.UpdateSource = "GitHub";
+            Settings.UpdateSource = "Official";
         if (string.IsNullOrWhiteSpace(Settings.UpdateMirror))
             Settings.UpdateMirror = "https://gh-proxy.com/";
         Settings.Accounts ??= new List<Account>();
