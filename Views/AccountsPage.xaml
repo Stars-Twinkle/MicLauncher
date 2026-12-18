@@ -44,7 +44,7 @@
                                 </Grid.ColumnDefinitions>
                                 <Border Width="40" Height="40" CornerRadius="8"
                                         Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                                    <Image Source="ms-appx:///Assets/microsoft-color.png" Width="20" Height="20" Stretch="Uniform"
+                                    <Image Source="ms-appx:///Assets/mojang.png" Width="24" Height="24" Stretch="Uniform"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
