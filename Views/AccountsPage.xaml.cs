@@ -25,7 +25,6 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     private CancellationTokenSource? _loginCts;
     private bool _loginCompleted;
     private bool _mlAuthBusy;
-    private bool _msExpanded;
     private AccountsSection _section = AccountsSection.Root;
 
     private enum AccountsSection { Root, Ml, Microsoft, Offline, AccountsList }
@@ -537,7 +536,6 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
                 MlMsBindButton.Visibility = Visibility.Visible;
                 MlMsUnbindButton.Visibility = Visibility.Collapsed;
             }
-            ApplyMsExpanded();
         }
         else
         {
@@ -558,7 +556,6 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             MlMsDetailText.Text = "";
             MlMsBindButton.Visibility = Visibility.Visible;
             MlMsUnbindButton.Visibility = Visibility.Collapsed;
-            ApplyMsExpanded();
         }
     }
 
@@ -803,18 +800,6 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     }
 
     // ---- Microsoft 账号绑定（只绑定微软账号身份：oid / name / email；不涉及 Minecraft / Xbox 游戏档案） ----
-
-    private void MlMsHeader_Click(object sender, RoutedEventArgs e)
-    {
-        _msExpanded = !_msExpanded;
-        ApplyMsExpanded();
-    }
-
-    private void ApplyMsExpanded()
-    {
-        MlMsDetailPanel.Visibility = _msExpanded ? Visibility.Visible : Visibility.Collapsed;
-        MlMsChevron.Glyph = _msExpanded ? "\uE70E" : "\uE70D";
-    }
 
     private void MlMsBind_Click(object sender, RoutedEventArgs e) => _ = DoMlMsBindAsync();
 
