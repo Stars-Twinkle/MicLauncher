@@ -25,6 +25,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     private CancellationTokenSource? _loginCts;
     private bool _loginCompleted;
     private bool _mlAuthBusy;
+    private bool _msExpanded;
     private AccountsSection _section = AccountsSection.Root;
 
     private enum AccountsSection { Root, Ml, Microsoft, Offline, AccountsList }
@@ -517,6 +518,26 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             MlSignedOutHint.Visibility = Visibility.Collapsed;
             MlNickBox.Text = displayName;
             RootMlDesc.Text = (displayName.Length > 0 ? displayName : email) + "  ·  点击进入账号设置";
+            if (_state.MlAuth.IsMsBound)
+            {
+                var msName = _state.MlAuth.MsName;
+                var msEmail = _state.MlAuth.MsEmail;
+                MlMsStatus.Text = "已绑定";
+                MlMsDot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 0x3F, 0xB9, 0x50));
+                MlMsDetailText.Text = (msName.Length > 0 ? msName : (msEmail.Length > 0 ? msEmail : "Microsoft 账号"))
+                    + (msEmail.Length > 0 && msName.Length > 0 ? "  ·  " + msEmail : "");
+                MlMsBindButton.Visibility = Visibility.Collapsed;
+                MlMsUnbindButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                MlMsStatus.Text = "未绑定";
+                MlMsDot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9));
+                MlMsDetailText.Text = "";
+                MlMsBindButton.Visibility = Visibility.Visible;
+                MlMsUnbindButton.Visibility = Visibility.Collapsed;
+            }
+            ApplyMsExpanded();
         }
         else
         {
@@ -532,6 +553,12 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
             MlNickBox.Text = "";
             ShowMlMessage("", true);
             RootMlDesc.Text = "登录 miclauncher.cn 账号，设置昵称与头像。";
+            MlMsStatus.Text = "未绑定";
+            MlMsDot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9));
+            MlMsDetailText.Text = "";
+            MlMsBindButton.Visibility = Visibility.Visible;
+            MlMsUnbindButton.Visibility = Visibility.Collapsed;
+            ApplyMsExpanded();
         }
     }
 
@@ -775,6 +802,238 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
         }
     }
 
+    // ---- Microsoft 账号绑定（只绑定微软账号身份：oid / name / email；不涉及 Minecraft / Xbox 游戏档案） ----
+
+    private void MlMsHeader_Click(object sender, RoutedEventArgs e)
+    {
+        _msExpanded = !_msExpanded;
+        ApplyMsExpanded();
+    }
+
+    private void ApplyMsExpanded()
+    {
+        MlMsDetailPanel.Visibility = _msExpanded ? Visibility.Visible : Visibility.Collapsed;
+        MlMsChevron.Glyph = _msExpanded ? "\uE70E" : "\uE70D";
+    }
+
+    private void MlMsBind_Click(object sender, RoutedEventArgs e) => _ = DoMlMsBindAsync();
+
+    private void MlMsUnbind_Click(object sender, RoutedEventArgs e) => _ = DoMlMsUnbindAsync();
+
+    /// <summary>发起 Microsoft 账号（非游戏）设备码授权，返回微软账号身份；取消或失败返回 null。</summary>
+    private async Task<MicrosoftAccountIdentity?> RunMicrosoftAccountAuthAsync()
+    {
+        if (_loggingIn) return null;
+        string clientId;
+        try
+        {
+            clientId = _state.Auth.ResolveClientId(_state.Settings.MsaClientId);
+        }
+        catch (Exception ex)
+        {
+            _shell.Toast("没有可用的 Client ID", ex.Message, ToastKind.Error);
+            return null;
+        }
+        if (!Guid.TryParse(clientId, out _)) return null;
+
+        _loggingIn = true;
+        _loginCompleted = false;
+        _loginCts = new CancellationTokenSource();
+        var ct = _loginCts.Token;
+        DeviceCodeInfo device;
+        try
+        {
+            device = await _state.Auth.StartAccountDeviceCodeAsync(clientId, ct);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("创建 Microsoft 账号绑定设备码失败", ex);
+            _loggingIn = false;
+            _loginCts?.Dispose();
+            _loginCts = null;
+            await _shell.ShowMessageAsync("无法发起 Microsoft 账号绑定", ex.Message);
+            return null;
+        }
+
+        var status = new TextBlock
+        {
+            Text = "正在等待浏览器中的 Microsoft 账号授权…",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        };
+        var codeText = new TextBlock
+        {
+            Text = device.UserCode,
+            FontSize = 30,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 8, 0, 10)
+        };
+        var openButton = new HyperlinkButton
+        {
+            Content = "打开 microsoft.com/link",
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var copyButton = new Button
+        {
+            Content = "复制代码",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        var ring = new ProgressRing { IsActive = true, Width = 20, Height = 20, Margin = new Thickness(0, 8, 0, 0) };
+        var panel = new StackPanel { Spacing = 6, MinWidth = 430 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "在浏览器中输入下面的一次性代码，并登录要绑定的 Microsoft 账号（只读取微软账号的名称与邮箱，不关联游戏）。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(new Border
+        {
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 8, 0, 4),
+            Child = codeText
+        });
+        panel.Children.Add(copyButton);
+        panel.Children.Add(openButton);
+        panel.Children.Add(ring);
+        panel.Children.Add(status);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "设备码 15 分钟内有效。绑定只保存 Microsoft 账号的名称与邮箱，不会保存您的 Microsoft 密码。",
+            FontSize = 10,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 0)
+        });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "绑定 Microsoft 账号",
+            Content = panel,
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.None
+        };
+        dialog.Closed += (_, _) =>
+        {
+            if (!_loginCompleted) _loginCts?.Cancel();
+        };
+        openButton.Click += (_, _) => OpenUrl(device.VerificationUri);
+        copyButton.Click += (_, _) =>
+        {
+            var package = new DataPackage();
+            package.SetText(device.UserCode);
+            Clipboard.SetContent(package);
+            _shell.Toast("代码已复制", device.UserCode, ToastKind.Success);
+        };
+        _ = dialog.ShowAsync();
+        OpenUrl(device.VerificationUri);
+
+        try
+        {
+            var identity = await _state.Auth.WaitForAccountLoginAsync(device, clientId, new Progress<string>(s => status.Text = s), ct);
+            ct.ThrowIfCancellationRequested();
+            _loginCompleted = true;
+            dialog.Hide();
+            return identity;
+        }
+        catch (OperationCanceledException)
+        {
+            _loginCompleted = true;
+            try { dialog.Hide(); } catch { }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Microsoft 账号绑定授权失败", ex);
+            _loginCompleted = true;
+            try { dialog.Hide(); } catch { }
+            await _shell.ShowMessageAsync("Microsoft 账号绑定失败", ex.Message);
+            return null;
+        }
+        finally
+        {
+            _loginCts?.Dispose();
+            _loginCts = null;
+            _loggingIn = false;
+        }
+    }
+
+    private async Task DoMlMsBindAsync()
+    {
+        if (_mlAuthBusy || _loggingIn) return;
+        if (!_state.MlAuth.IsSignedIn) return;
+        var identity = await RunMicrosoftAccountAuthAsync();
+        if (identity is null) return;
+
+        _mlAuthBusy = true;
+        MlMsBindButton.IsEnabled = false;
+        ShowMlMessage("正在绑定 Microsoft 账号…", true);
+        try
+        {
+            var result = await _state.MlAuth.BindMicrosoftAccountAsync(identity.Id, identity.Name, identity.Email);
+            if (result.Ok)
+            {
+                RefreshMlAccount();
+                var label = identity.Name.Length > 0 ? identity.Name : identity.Email;
+                ShowMlMessage("已绑定 Microsoft 账号：" + label, true);
+                _shell.Toast("已绑定 Microsoft 账号", label, ToastKind.Success);
+            }
+            else
+            {
+                ShowMlMessage(result.Error ?? "Microsoft 账号绑定失败，请稍后再试。", false);
+                if (!_state.MlAuth.HasSession) RefreshMlAccount();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("绑定 Microsoft 账号失败", ex);
+            ShowMlMessage("无法连接账号服务器（auth.miclauncher.cn），请检查网络后重试。", false);
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlMsBindButton.IsEnabled = true;
+        }
+    }
+
+    private async Task DoMlMsUnbindAsync()
+    {
+        if (_mlAuthBusy) return;
+        _mlAuthBusy = true;
+        MlMsUnbindButton.IsEnabled = false;
+        ShowMlMessage("正在解除 Microsoft 账号绑定…", true);
+        try
+        {
+            var result = await _state.MlAuth.UnbindMicrosoftAccountAsync();
+            if (result.Ok)
+            {
+                RefreshMlAccount();
+                ShowMlMessage("已解除 Microsoft 账号绑定。", true);
+                _shell.Toast("已解除 Microsoft 账号绑定", "", ToastKind.Info);
+            }
+            else
+            {
+                ShowMlMessage(result.Error ?? "解除绑定失败，请稍后再试。", false);
+                if (!_state.MlAuth.HasSession) RefreshMlAccount();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("解除 Microsoft 账号绑定失败", ex);
+            ShowMlMessage("无法连接账号服务器（auth.miclauncher.cn），请检查网络后重试。", false);
+        }
+        finally
+        {
+            _mlAuthBusy = false;
+            MlMsUnbindButton.IsEnabled = true;
+        }
+    }
     // ---------------- 账户页层级导航：Windows 设置风格面包屑（账户 › 分类） ----------------
 
     private void RootItem_Click(object sender, RoutedEventArgs e)

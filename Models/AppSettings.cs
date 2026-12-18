@@ -36,6 +36,11 @@ public sealed class AppSettings
 
     /// <summary>MicLauncher 账号头像地址（缓存自 auth API，可为空）。</summary>
     public string MiclauncherAvatarUrl { get; set; } = "";
+
+    /// <summary>已绑定的 Microsoft 账号（身份来自 Microsoft OAuth id_token：oid / name / email；只绑定微软账号，不涉及游戏档案）。</summary>
+    public string MiclauncherMsOid { get; set; } = "";
+    public string MiclauncherMsName { get; set; } = "";
+    public string MiclauncherMsEmail { get; set; } = "";
     public Dictionary<string, DateTime> LastPlayed { get; set; } = new();
     public List<Account> Accounts { get; set; } = new();
     public List<string> FavoriteVersions { get; set; } = new();

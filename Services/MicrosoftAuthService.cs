@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MicLauncher.Models;
@@ -27,6 +28,14 @@ public sealed class MicrosoftAuthResult
     public string Xuid { get; set; } = "";
 }
 
+/// <summary>Microsoft 账号身份（来自 Microsoft 账号 OAuth 的 id_token；只用于账号绑定，不是游戏档案）。</summary>
+public sealed class MicrosoftAccountIdentity
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Email { get; set; } = "";
+}
+
 public sealed class AuthenticationExpiredException : Exception
 {
     public AuthenticationExpiredException(string message) : base(message) { }
@@ -37,6 +46,9 @@ public sealed class MicrosoftAuthService
     private const string DeviceCodeUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
     private const string TokenUrl = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
     private const string Scope = "XboxLive.signin offline_access";
+
+    /// <summary>只绑定 Microsoft 账号身份（不涉及 Xbox / Minecraft 游戏档案）时使用的 OIDC scope。</summary>
+    private const string AccountScope = "openid profile email";
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private sealed class OAuthError
@@ -51,6 +63,7 @@ public sealed class MicrosoftAuthService
         [JsonPropertyName("refresh_token")] public string RefreshToken { get; set; } = "";
         [JsonPropertyName("expires_in")] public int ExpiresIn { get; set; }
         [JsonPropertyName("token_type")] public string TokenType { get; set; } = "";
+        [JsonPropertyName("id_token")] public string IdToken { get; set; } = "";
     }
 
     private sealed class XblUserToken
@@ -186,6 +199,107 @@ public sealed class MicrosoftAuthService
         return await ExchangeAsync(token, clientId, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 发起「Microsoft 账号」设备码授权（只为绑定 Microsoft 账号身份；scope = openid profile email，不涉及游戏）。
+    /// </summary>
+    public async Task<DeviceCodeInfo> StartAccountDeviceCodeAsync(string clientId, CancellationToken ct = default)
+    {
+        clientId = ResolveClientId(clientId);
+        Log.Info($"Microsoft 账号绑定授权开始，ClientId={clientId}");
+        try
+        {
+            var result = await HttpService.PostFormAsync<DeviceCodeInfo>(DeviceCodeUrl, new[]
+            {
+                new KeyValuePair<string, string>("client_id", clientId),
+                new KeyValuePair<string, string>("tenant", "consumers"),
+                new KeyValuePair<string, string>("scope", AccountScope)
+            }, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(result.DeviceCode))
+                throw new InvalidOperationException("Microsoft 未返回设备码，请检查客户端 ID 是否已启用公共客户端流。");
+            return result;
+        }
+        catch (ApiException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
+        {
+            var explanation = ParseOAuthError(ex.Body);
+            throw new InvalidOperationException($"无法创建 Microsoft 账号绑定请求：{explanation}");
+        }
+    }
+
+    /// <summary>
+    /// 等待 Microsoft 账号设备码授权完成，返回 Microsoft 账号身份（id_token 的 oid/sub、name、preferred_username/email）。
+    /// 只读取账号身份，不换取 Xbox / Minecraft 令牌（不关联游戏）。
+    /// </summary>
+    public async Task<MicrosoftAccountIdentity> WaitForAccountLoginAsync(DeviceCodeInfo deviceCode, string clientId,
+        IProgress<string>? status = null, CancellationToken ct = default)
+    {
+        clientId = ResolveClientId(clientId);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(deviceCode.ExpiresIn);
+        var interval = Math.Max(3, deviceCode.Interval);
+        OAuthToken? token = null;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Delay(TimeSpan.FromSeconds(interval), ct).ConfigureAwait(false);
+            status?.Report("正在等待浏览器中的 Microsoft 账号授权…");
+            try
+            {
+                token = await HttpService.PostFormAsync<OAuthToken>(TokenUrl, new[]
+                {
+                    new KeyValuePair<string, string>("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                    new KeyValuePair<string, string>("client_id", clientId),
+                    new KeyValuePair<string, string>("device_code", deviceCode.DeviceCode)
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+            catch (ApiException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized)
+            {
+                using var doc = JsonDocument.Parse(ex.Body);
+                var error = doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() ?? "" : "";
+                switch (error)
+                {
+                    case "authorization_pending":
+                        continue;
+                    case "slow_down":
+                        interval += 5;
+                        continue;
+                    case "expired_token":
+                        throw new InvalidOperationException("绑定代码已过期，请重新点「绑定 Microsoft 账号」。");
+                    case "authorization_declined":
+                        throw new OperationCanceledException("你已在浏览器中取消授权。");
+                    case "bad_verification_code":
+                        throw new InvalidOperationException("绑定代码无效，请重新点「绑定 Microsoft 账号」。");
+                    default:
+                        throw new InvalidOperationException($"Microsoft 账号授权失败：{ParseOAuthError(ex.Body)}");
+                }
+            }
+        }
+
+        if (token is null || string.IsNullOrWhiteSpace(token.IdToken))
+            throw new InvalidOperationException("没有拿到 Microsoft 账号信息（id_token 为空），请重试。");
+        return ParseAccountIdentity(token.IdToken);
+    }
+
+    /// <summary>解析 id_token（JWT 的 payload 段）里的 Microsoft 账号身份：oid/sub、name、preferred_username/email。</summary>
+    private static MicrosoftAccountIdentity ParseAccountIdentity(string idToken)
+    {
+        var parts = idToken.Split('.');
+        if (parts.Length < 2) throw new InvalidOperationException("Microsoft 返回的账号信息无效。");
+        var payload = parts[1].Replace('-', '+').Replace('_', '/');
+        payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
+        var json = Encoding.UTF8.GetString(Convert.FromBase64String(payload));
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        string Get(string name) => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        var id = Get("oid");
+        if (id.Length == 0) id = Get("sub");
+        var email = Get("preferred_username");
+        if (email.Length == 0) email = Get("email");
+        var name = Get("name");
+        if (name.Length == 0) name = email;
+        if (id.Length == 0) throw new InvalidOperationException("Microsoft 返回的账号信息缺少唯一标识。");
+        return new MicrosoftAccountIdentity { Id = id, Name = name, Email = email };
+    }
     public async Task<MicrosoftAuthResult> RefreshAsync(string refreshToken, string clientId,
         CancellationToken ct = default)
     {

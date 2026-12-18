@@ -213,6 +213,41 @@
                                         Height="32" Padding="14,0" VerticalAlignment="Center"/>
                             </Grid>
                             <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="16,0"/>
+                            <StackPanel>
+                                <!-- Microsoft 账号绑定：紧凑列表项（收起时只显示绑定状态），点击展开详情与解除绑定 -->
+                                <Button x:Name="MlMsHeaderButton" Click="MlMsHeader_Click"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        Background="Transparent" BorderThickness="0" Padding="0" CornerRadius="0">
+                                    <Grid Padding="16,12" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Image Source="ms-appx:///Assets/microsoft-color.png" Width="18" Height="18" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                            <TextBlock Text="Microsoft 账号绑定" Style="{StaticResource SettingTitleStyle}" Margin="0"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <Ellipse x:Name="MlMsDot" Width="6" Height="6" Fill="#FF8B98A9" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="MlMsStatus" Text="未绑定" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <FontIcon x:Name="MlMsChevron" Grid.Column="2" Glyph="&#xE70D;" FontSize="11"
+                                                  Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Button>
+                                <Border x:Name="MlMsDetailPanel" Visibility="Collapsed" Padding="16,0,16,12">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock x:Name="MlMsDetailText" FontSize="11.5" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Button x:Name="MlMsBindButton" Content="绑定 Microsoft 账号" Click="MlMsBind_Click" Height="32" Padding="14,0"/>
+                                            <Button x:Name="MlMsUnbindButton" Content="解除绑定" Click="MlMsUnbind_Click" Height="32" Padding="14,0" Visibility="Collapsed"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="16,0"/>
                             <Grid Padding="16,14" ColumnSpacing="18">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>

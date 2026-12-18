@@ -37,6 +37,12 @@ public sealed class MiclauncherAuthService
     /// <summary>头像地址（https://auth.miclauncher.cn/uploads/avatars/…，缓存自 API；可能为空）。</summary>
     public string AvatarUrl => _state.Settings.MiclauncherAvatarUrl;
 
+    /// <summary>已绑定的 Microsoft 账号：唯一 ID（oid）、显示名、邮箱（缓存自 auth API；未绑定为空）。</summary>
+    public string MsOid => _state.Settings.MiclauncherMsOid;
+    public string MsName => _state.Settings.MiclauncherMsName;
+    public string MsEmail => _state.Settings.MiclauncherMsEmail;
+    public bool IsMsBound => !string.IsNullOrEmpty(MsOid);
+
     public bool HasSession => !string.IsNullOrEmpty(_state.Settings.MiclauncherSession);
 
     public bool IsSignedIn => HasSession && !string.IsNullOrEmpty(Email);
@@ -60,6 +66,9 @@ public sealed class MiclauncherAuthService
         var userEmail = "";
         var displayName = "";
         var avatarUrl = "";
+        var msOid = "";
+        var msName = "";
+        var msEmail = "";
         string? error = null;
         try
         {
@@ -71,6 +80,9 @@ public sealed class MiclauncherAuthService
                 if (u.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String) userEmail = em.GetString() ?? "";
                 if (u.TryGetProperty("display_name", out var dn) && dn.ValueKind == JsonValueKind.String) displayName = dn.GetString() ?? "";
                 if (u.TryGetProperty("avatar_url", out var av) && av.ValueKind == JsonValueKind.String) avatarUrl = av.GetString() ?? "";
+                if (u.TryGetProperty("ms_oid", out var mo) && mo.ValueKind == JsonValueKind.String) msOid = mo.GetString() ?? "";
+                if (u.TryGetProperty("ms_name", out var mn) && mn.ValueKind == JsonValueKind.String) msName = mn.GetString() ?? "";
+                if (u.TryGetProperty("ms_email", out var me) && me.ValueKind == JsonValueKind.String) msEmail = me.GetString() ?? "";
             }
             if (root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String)
                 error = eEl.GetString();
@@ -96,6 +108,9 @@ public sealed class MiclauncherAuthService
         _state.Settings.MiclauncherEmail = userEmail;
         _state.Settings.MiclauncherDisplayName = displayName;
         _state.Settings.MiclauncherAvatarUrl = avatarUrl;
+        _state.Settings.MiclauncherMsOid = msOid;
+        _state.Settings.MiclauncherMsName = msName;
+        _state.Settings.MiclauncherMsEmail = msEmail;
         _state.Settings.MiclauncherSession = SecretProtector.Protect(cookie);
         _state.Config.Save();
         Log.Info($"MicLauncher 账号登录成功：{userEmail}");
@@ -130,14 +145,15 @@ public sealed class MiclauncherAuthService
                     if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True &&
                         root.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object)
                     {
-                        var before = (_state.Settings.MiclauncherEmail, _state.Settings.MiclauncherDisplayName, _state.Settings.MiclauncherAvatarUrl);
+                        var before = (_state.Settings.MiclauncherEmail, _state.Settings.MiclauncherDisplayName, _state.Settings.MiclauncherAvatarUrl, _state.Settings.MiclauncherMsOid, _state.Settings.MiclauncherMsName, _state.Settings.MiclauncherMsEmail);
                         if (u.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String)
                             _state.Settings.MiclauncherEmail = em.GetString() ?? _state.Settings.MiclauncherEmail;
                         if (u.TryGetProperty("display_name", out var dn) && dn.ValueKind == JsonValueKind.String)
                             _state.Settings.MiclauncherDisplayName = dn.GetString() ?? "";
                         if (u.TryGetProperty("avatar_url", out var av) && av.ValueKind == JsonValueKind.String)
                             _state.Settings.MiclauncherAvatarUrl = av.GetString() ?? "";
-                        if (before != (_state.Settings.MiclauncherEmail, _state.Settings.MiclauncherDisplayName, _state.Settings.MiclauncherAvatarUrl))
+                        ApplyMsFields(u);
+                        if (before != (_state.Settings.MiclauncherEmail, _state.Settings.MiclauncherDisplayName, _state.Settings.MiclauncherAvatarUrl, _state.Settings.MiclauncherMsOid, _state.Settings.MiclauncherMsName, _state.Settings.MiclauncherMsEmail))
                             _state.Config.Save();
                         return (true, _state.Settings.MiclauncherEmail);
                     }
@@ -211,6 +227,7 @@ public sealed class MiclauncherAuthService
                     _state.Settings.MiclauncherDisplayName = dn.GetString() ?? "";
                 if (u.TryGetProperty("avatar_url", out var av) && av.ValueKind == JsonValueKind.String)
                     _state.Settings.MiclauncherAvatarUrl = av.GetString() ?? "";
+                ApplyMsFields(u);
                 _state.Config.Save();
                 return new LoginResult(true, Email, null);
             }
@@ -254,11 +271,84 @@ public sealed class MiclauncherAuthService
         ClearLocal();
     }
 
+    /// <summary>把 API 返回的 user 对象里的 Microsoft 账号绑定信息写入本地缓存。</summary>
+    private void ApplyMsFields(JsonElement u)
+    {
+        if (u.TryGetProperty("ms_oid", out var mo) && mo.ValueKind == JsonValueKind.String)
+            _state.Settings.MiclauncherMsOid = mo.GetString() ?? "";
+        if (u.TryGetProperty("ms_name", out var mn) && mn.ValueKind == JsonValueKind.String)
+            _state.Settings.MiclauncherMsName = mn.GetString() ?? "";
+        if (u.TryGetProperty("ms_email", out var me) && me.ValueKind == JsonValueKind.String)
+            _state.Settings.MiclauncherMsEmail = me.GetString() ?? "";
+    }
+
+    /// <summary>
+    /// 绑定 Microsoft 账号（POST /api/bind-microsoft.php）：oid/name/email 来自 Microsoft 账号 OAuth 的 id_token。
+    /// 只保存 Microsoft 账号身份，不涉及 Minecraft / Xbox 游戏档案。
+    /// </summary>
+    public async Task<LoginResult> BindMicrosoftAccountAsync(string oid, string name, string email, CancellationToken ct = default)
+    {
+        return await PostMicrosoftBindingAsync(JsonSerializer.Serialize(new { oid, name, email }), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>解除 Microsoft 账号绑定。</summary>
+    public async Task<LoginResult> UnbindMicrosoftAccountAsync(CancellationToken ct = default)
+    {
+        return await PostMicrosoftBindingAsync("{\"unbind\":true}", ct).ConfigureAwait(false);
+    }
+
+    private async Task<LoginResult> PostMicrosoftBindingAsync(string payload, CancellationToken ct)
+    {
+        if (!HasSession) return new LoginResult(false, "", "尚未登录 MicLauncher 账号。");
+        var cookie = SecretProtector.Unprotect(_state.Settings.MiclauncherSession);
+        if (string.IsNullOrEmpty(cookie))
+        {
+            ClearLocal();
+            return new LoginResult(false, "", "登录已过期，请重新登录。");
+        }
+        using var request = new HttpRequestMessage(HttpMethod.Post, AuthBaseUrl + "/api/bind-microsoft.php")
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json")
+        };
+        request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
+        request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
+        using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+        string? error = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True &&
+                root.TryGetProperty("user", out var u) && u.ValueKind == JsonValueKind.Object)
+            {
+                ApplyMsFields(u);
+                _state.Config.Save();
+                return new LoginResult(true, Email, null);
+            }
+            if (root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String)
+                error = eEl.GetString();
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                ClearLocal();
+                error ??= "登录已过期，请重新登录。";
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return new LoginResult(false, "", string.IsNullOrWhiteSpace(error) ? $"Microsoft 账号绑定失败（HTTP {(int)response.StatusCode}）。" : error);
+    }
     public void ClearLocal()
     {
         _state.Settings.MiclauncherEmail = "";
         _state.Settings.MiclauncherDisplayName = "";
         _state.Settings.MiclauncherAvatarUrl = "";
+        _state.Settings.MiclauncherMsOid = "";
+        _state.Settings.MiclauncherMsName = "";
+        _state.Settings.MiclauncherMsEmail = "";
         _state.Settings.MiclauncherSession = "";
         _state.Config.Save();
     }
