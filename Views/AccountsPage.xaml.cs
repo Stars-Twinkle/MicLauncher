@@ -27,7 +27,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     private bool _mlAuthBusy;
     private AccountsSection _section = AccountsSection.Root;
 
-    private enum AccountsSection { Root, Ml, Microsoft, Offline, AccountsList }
+    private enum AccountsSection { Root, Ml, Minecraft }
 
     public AccountsPage()
     {
@@ -56,7 +56,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     {
         AccountPanel.Children.Clear();
         AccountCount.Text = $"{_state.Accounts.Count} 个账户";
-        RootAccountsDesc.Text = $"{_state.Accounts.Count} 个账户  ·  查看与管理已添加的账户";
+        RootMinecraftDesc.Text = $"Microsoft 正版登录、离线账户 · {_state.Accounts.Count} 个账户";
         EmptyAccountCard.Visibility = _state.Accounts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ClientIdNotice.IsOpen = _state.Accounts.Any(x => x.IsMicrosoft &&
             string.IsNullOrWhiteSpace(x.ClientId));
@@ -1027,9 +1027,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
         var target = tag switch
         {
             "ml" => AccountsSection.Ml,
-            "microsoft" => AccountsSection.Microsoft,
-            "offline" => AccountsSection.Offline,
-            "accounts" => AccountsSection.AccountsList,
+            "minecraft" => AccountsSection.Minecraft,
             _ => AccountsSection.Root
         };
         if (target != _section) GoToSection(target);
@@ -1052,9 +1050,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     private FrameworkElement CurrentSectionElement() => _section switch
     {
         AccountsSection.Ml => MlSection,
-        AccountsSection.Microsoft => MicrosoftSection,
-        AccountsSection.Offline => OfflineSection,
-        AccountsSection.AccountsList => AccountsListSection,
+        AccountsSection.Minecraft => MinecraftSection,
         _ => AccountsRootView
     };
 
@@ -1062,9 +1058,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
     {
         AccountsRootView.Visibility = _section == AccountsSection.Root ? Visibility.Visible : Visibility.Collapsed;
         MlSection.Visibility = _section == AccountsSection.Ml ? Visibility.Visible : Visibility.Collapsed;
-        MicrosoftSection.Visibility = _section == AccountsSection.Microsoft ? Visibility.Visible : Visibility.Collapsed;
-        OfflineSection.Visibility = _section == AccountsSection.Offline ? Visibility.Visible : Visibility.Collapsed;
-        AccountsListSection.Visibility = _section == AccountsSection.AccountsList ? Visibility.Visible : Visibility.Collapsed;
+        MinecraftSection.Visibility = _section == AccountsSection.Minecraft ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void BuildBreadcrumb()
@@ -1073,9 +1067,7 @@ public sealed partial class AccountsPage : UserControl, IRefreshablePage
         var label = _section switch
         {
             AccountsSection.Ml => "MicLauncher 账户",
-            AccountsSection.Microsoft => "Microsoft 正版登录",
-            AccountsSection.Offline => "离线账户",
-            AccountsSection.AccountsList => "账户列表",
+            AccountsSection.Minecraft => "Minecraft 账户",
             _ => ""
         };
         if (_section == AccountsSection.Root)
