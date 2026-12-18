@@ -81,12 +81,20 @@ public static class ServerPingService
         return result;
     }
 
-    /// <summary>并行 ping 一个服务器的所有线路。</summary>
-    public static async Task<Dictionary<string, ServerPingResult>> PingAllAsync(GameServer server, CancellationToken ct = default)
+    /// <summary>
+    /// 并行 ping 一个服务器的所有线路；每条线路一有结果就通过 <paramref name="onResult"/> 回调（用于逐条实时更新 UI）。
+    /// 回调在后台线程触发，UI 侧需自行 DispatcherQueue.TryEnqueue。
+    /// </summary>
+    public static async Task<Dictionary<string, ServerPingResult>> PingAllAsync(GameServer server,
+        Action<ServerAddress, ServerPingResult>? onResult = null, CancellationToken ct = default)
     {
         var tasks = server.Addresses.Select(async a =>
         {
             var r = await PingAsync(a, ct).ConfigureAwait(false);
+            if (onResult is not null)
+            {
+                try { onResult(a, r); } catch { /* 回调异常不影响检测 */ }
+            }
             return (Key: a.DisplayAddress, Result: r);
         }).ToList();
         var done = await Task.WhenAll(tasks).ConfigureAwait(false);

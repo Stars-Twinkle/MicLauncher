@@ -13,6 +13,7 @@ namespace MicLauncher.Views;
 /// 服务器页：推荐服务器 + 用户添加的服务器。
 /// 每个服务器是一个原生 Expander（下拉）：头部只有 名字 / 上次连接通道 / 一键进入；
 /// 展开后列出各条线路，可「检测线路」（只检测不进入）。
+/// 检测时按线路逐条实时更新（检测中… → 可达 XX ms / 超时），不整页刷新。
 /// </summary>
 public sealed partial class ServersPage : UserControl, IRefreshablePage
 {
@@ -25,6 +26,26 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     private readonly HashSet<string> _busyServers = new(StringComparer.OrdinalIgnoreCase);
     private bool _entering;
     private bool _detectingAll;
+
+    /// <summary>某条线路行的可更新控件引用（逐条实时更新用）。</summary>
+    private sealed class AddressRowUi
+    {
+        public Ellipse Dot = null!;
+        public TextBlock StatusText = null!;
+        public TextBlock VersionText = null!;
+        public Border BestBadge = null!;
+    }
+
+    /// <summary>某个服务器已构建的 UI 引用。</summary>
+    private sealed class ServerUiRefs
+    {
+        public TextBlock Summary = null!;
+        public readonly Dictionary<string, AddressRowUi> Rows = new(StringComparer.OrdinalIgnoreCase);
+        public int Done;
+        public int Reachable;
+    }
+
+    private readonly Dictionary<string, ServerUiRefs> _ui = new(StringComparer.OrdinalIgnoreCase);
 
     public ServersPage()
     {
@@ -44,6 +65,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     private void Rebuild()
     {
         ServersHost.Children.Clear();
+        _ui.Clear();
         var servers = Servers;
         var recommended = servers.Where(s => s.IsRecommended).ToList();
         var mine = servers.Where(s => !s.IsRecommended).ToList();
@@ -96,8 +118,10 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             MinHeight = 64
         };
         ApplyExpanderResources(exp);
+        var refs = new ServerUiRefs();
         exp.Header = BuildHeader(server);
-        exp.Content = BuildContent(server);
+        exp.Content = BuildContent(server, refs);
+        _ui[server.Id] = refs;
         exp.Expanding += (_, _) => _expanded.Add(server.Id);
         exp.Collapsed += (_, _) => _expanded.Remove(server.Id);
 
@@ -166,7 +190,8 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         });
         return left;
     }
-    private UIElement BuildContent(GameServer server)
+
+    private UIElement BuildContent(GameServer server, ServerUiRefs refs)
     {
         var panel = new StackPanel { Spacing = 8 };
         _results.TryGetValue(server.Id, out var results);
@@ -196,16 +221,15 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
             Text = results is null
                 ? "尚未检测：点「检测线路」只检测、不进入；点「一键进入」会自动检测后直接进服。"
-                : (best is not null
-                    ? $"已检测：{results.Values.Count(x => x.Reachable)}/{server.Addresses.Count} 条线路可用 · 最优：{best.DisplayLabel} {results[best.DisplayAddress].LatencyMs} ms"
-                    : $"已检测：{server.Addresses.Count} 条线路均不可达")
+                : SummaryText(server, results, best)
         };
+        refs.Summary = summary;
         Grid.SetColumn(summary, 1);
         top.Children.Add(summary);
         panel.Children.Add(top);
 
         foreach (var addr in server.Addresses)
-            panel.Children.Add(BuildAddressRow(addr, results, best));
+            panel.Children.Add(BuildAddressRow(server, addr, results, best, refs));
 
         if (!string.IsNullOrWhiteSpace(server.Note))
         {
@@ -228,8 +252,13 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         return panel;
     }
 
-    private UIElement BuildAddressRow(ServerAddress addr,
-        Dictionary<string, ServerPingResult>? results, ServerAddress? best)
+    private static string SummaryText(GameServer server, Dictionary<string, ServerPingResult> results, ServerAddress? best)
+        => best is not null
+            ? $"已检测：{results.Values.Count(x => x.Reachable)}/{server.Addresses.Count} 条线路可用 · 最优：{best.DisplayLabel} {results[best.DisplayAddress].LatencyMs} ms"
+            : $"已检测：{server.Addresses.Count} 条线路均不可达";
+
+    private UIElement BuildAddressRow(GameServer server, ServerAddress addr,
+        Dictionary<string, ServerPingResult>? results, ServerAddress? best, ServerUiRefs refs)
     {
         var grid = new Grid { ColumnSpacing = 10 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -238,12 +267,12 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
 
         ServerPingResult? result = null;
         results?.TryGetValue(addr.DisplayAddress, out result);
+
+        var muted = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
         var dot = new Ellipse
         {
             Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center,
-            Fill = new SolidColorBrush(result is null
-                ? ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9)
-                : result.Reachable ? ColorHelper.FromArgb(255, 0x3F, 0xB9, 0x50) : ColorHelper.FromArgb(255, 0xF2, 0x6D, 0x6D))
+            Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9))
         };
         grid.Children.Add(dot);
 
@@ -258,9 +287,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         });
         label.Children.Add(new TextBlock
         {
-            Text = addr.DisplayAddress, FontSize = 10.5,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            VerticalAlignment = VerticalAlignment.Center
+            Text = addr.DisplayAddress, FontSize = 10.5, Foreground = muted, VerticalAlignment = VerticalAlignment.Center
         });
         Grid.SetColumn(label, 1);
         grid.Children.Add(label);
@@ -269,58 +296,113 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         {
             Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center
         };
-        var muted = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
-        if (result is null)
+        var bestBadge = new Border
         {
-            status.Children.Add(new TextBlock { Text = "未检测", FontSize = 10.5, Foreground = muted });
-        }
-        else if (result.Reachable)
-        {
-            if (best is not null && ReferenceEquals(best, addr))
-            {
-                status.Children.Add(new Border
-                {
-                    Background = new SolidColorBrush(ColorHelper.FromArgb(255, 0x2F, 0x8F, 0x43)),
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(5, 1, 5, 1),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock { Text = "最优", FontSize = 9, Foreground = new SolidColorBrush(Colors.White) }
-                });
-            }
-            status.Children.Add(new TextBlock
-            {
-                Text = $"{result.LatencyMs} ms", FontSize = 10.5, FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B))
-            });
-            if (!string.IsNullOrWhiteSpace(result.VersionName))
-                status.Children.Add(new TextBlock { Text = result.VersionName, FontSize = 10, Foreground = muted });
-        }
-        else
-        {
-            status.Children.Add(new TextBlock
-            {
-                Text = string.IsNullOrWhiteSpace(result.Error) ? "不可达" : result.Error,
-                FontSize = 10.5,
-                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD))
-            });
-        }
+            Background = new SolidColorBrush(ColorHelper.FromArgb(255, 0x2F, 0x8F, 0x43)),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(5, 1, 5, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = new TextBlock { Text = "最优", FontSize = 9, Foreground = new SolidColorBrush(Colors.White) }
+        };
+        var statusText = new TextBlock { Text = "未检测", FontSize = 10.5, Foreground = muted };
+        var versionText = new TextBlock { Text = "", FontSize = 10, Foreground = muted };
+        status.Children.Add(bestBadge);
+        status.Children.Add(statusText);
+        status.Children.Add(versionText);
         Grid.SetColumn(status, 2);
         grid.Children.Add(status);
+
+        var row = new AddressRowUi { Dot = dot, StatusText = statusText, VersionText = versionText, BestBadge = bestBadge };
+        refs.Rows[addr.DisplayAddress] = row;
+        if (result is not null)
+        {
+            SetRowResultUi(row, result);
+            if (best is not null && ReferenceEquals(best, addr)) bestBadge.Visibility = Visibility.Visible;
+        }
         return new Border { Child = grid, Padding = new Thickness(0, 2, 0, 2) };
     }
 
-    // ------------------------------------------------------------------ detection
+    /// <summary>把一条线路的检测结果写进它的行内控件（状态点 / 「可达 XX ms」或「超时」/ 版本 / tooltip）。</summary>
+    private static void SetRowResultUi(AddressRowUi row, ServerPingResult r)
+    {
+        if (r.Reachable)
+        {
+            row.Dot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 0x3F, 0xB9, 0x50));
+            row.StatusText.Text = $"可达 {r.LatencyMs} ms";
+            row.StatusText.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x7A, 0xD9, 0x8B));
+            row.VersionText.Text = r.VersionName ?? "";
+            ToolTipService.SetToolTip(row.StatusText, null);
+        }
+        else
+        {
+            row.Dot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 0xF2, 0x6D, 0x6D));
+            row.StatusText.Text = string.Equals(r.Error, "超时", StringComparison.Ordinal) ? "超时" : "不可达";
+            row.StatusText.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD));
+            row.VersionText.Text = "";
+            ToolTipService.SetToolTip(row.StatusText, string.IsNullOrWhiteSpace(r.Error) ? "不可达" : r.Error);
+        }
+    }
+
+    // ------------------------------------------------------------------ live per-address detection UI
+
+    /// <summary>开始检测：把该服务器所有线路置为「检测中…」。不重建 UI。</summary>
+    private void BeginDetectionUi(GameServer server)
+    {
+        if (!_ui.TryGetValue(server.Id, out var refs)) return;
+        refs.Done = 0;
+        refs.Reachable = 0;
+        refs.Summary.Text = $"检测中… 已完成 0/{server.Addresses.Count}";
+        foreach (var a in server.Addresses)
+        {
+            if (!refs.Rows.TryGetValue(a.DisplayAddress, out var row)) continue;
+            row.Dot.Fill = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9));
+            row.StatusText.Text = "检测中…";
+            row.StatusText.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9));
+            row.VersionText.Text = "";
+            row.BestBadge.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(row.StatusText, null);
+        }
+    }
+
+    /// <summary>某个线路结果回来 → 只更新这一行 + 汇总计数。</summary>
+    private void ApplyResultUi(GameServer server, ServerAddress addr, ServerPingResult r)
+    {
+        if (!_ui.TryGetValue(server.Id, out var refs)) return;
+        refs.Done++;
+        if (r.Reachable) refs.Reachable++;
+        if (refs.Rows.TryGetValue(addr.DisplayAddress, out var row)) SetRowResultUi(row, r);
+        refs.Summary.Text = $"检测中… 已完成 {Math.Min(refs.Done, server.Addresses.Count)}/{server.Addresses.Count}";
+    }
+
+    /// <summary>全部线路检测完：标「最优」、写汇总，并把结果存入缓存（供展开/重进页面时还原）。</summary>
+    private void FinishDetectionUi(GameServer server, Dictionary<string, ServerPingResult> results)
+    {
+        _results[server.Id] = results;
+        if (!_ui.TryGetValue(server.Id, out var refs)) return;
+        var best = ServerPingService.PickBest(server, results);
+        foreach (var a in server.Addresses)
+        {
+            if (!refs.Rows.TryGetValue(a.DisplayAddress, out var row)) continue;
+            row.BestBadge.Visibility = best is not null && ReferenceEquals(best, a) ? Visibility.Visible : Visibility.Collapsed;
+            if (results.TryGetValue(a.DisplayAddress, out var rr) && rr is not null) SetRowResultUi(row, rr);
+        }
+        refs.Summary.Text = SummaryText(server, results, best);
+    }
+
+    // ------------------------------------------------------------------ detection entry points
 
     /// <summary>只检测、不进入。</summary>
     private async Task DetectOneAsync(GameServer server)
     {
         if (_busyServers.Contains(server.Id) || _entering) return;
         _busyServers.Add(server.Id);
+        BeginDetectionUi(server);
         try
         {
-            var results = await ServerPingService.PingAllAsync(server);
-            _results[server.Id] = results;
-            Rebuild();
+            var results = await ServerPingService.PingAllAsync(server,
+                (addr, r) => DispatcherQueue.TryEnqueue(() => ApplyResultUi(server, addr, r)));
+            FinishDetectionUi(server, results);
             var best = ServerPingService.PickBest(server, results);
             if (best is null)
                 _shell.Toast("检测完成", $"{server.Name}：所有线路均未响应。", ToastKind.Error);
@@ -346,9 +428,13 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         try
         {
             var servers = Servers;
+            foreach (var s in servers) BeginDetectionUi(s);
             foreach (var s in servers)
-                _results[s.Id] = await ServerPingService.PingAllAsync(s);
-            Rebuild();
+            {
+                var results = await ServerPingService.PingAllAsync(s,
+                    (addr, r) => DispatcherQueue.TryEnqueue(() => ApplyResultUi(s, addr, r)));
+                FinishDetectionUi(s, results);
+            }
             var reachable = servers.Sum(s => _results[s.Id].Values.Count(x => x.Reachable));
             var total = servers.Sum(s => s.Addresses.Count);
             _shell.Toast("检测完成", $"{reachable}/{total} 条线路可用", reachable > 0 ? ToastKind.Success : ToastKind.Error);
@@ -371,16 +457,21 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     {
         if (_entering) return;
         _entering = true;
+        BeginDetectionUi(server);
         try
         {
-            var (_, results) = await ServerActions.EnterAsync(_state, _shell, server, forced);
+            var (_, results) = await ServerActions.EnterAsync(_state, _shell, server, forced,
+                (addr, r) => DispatcherQueue.TryEnqueue(() => ApplyResultUi(server, addr, r)),
+                rs => DispatcherQueue.TryEnqueue(() => FinishDetectionUi(server, rs)));
             if (results.Count > 0) _results[server.Id] = results;
+            // 检测阶段是逐条就地更新的；这里（检测/进服结束后）再重建，更新「上次连接通道」等。
             Rebuild();
         }
         catch (Exception ex)
         {
             Log.Error("进入服务器失败", ex);
             await _shell.ShowMessageAsync("进入服务器失败", ex.Message);
+            Rebuild();
         }
         finally
         {
@@ -415,6 +506,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         panel.Children.Add(noteBox);
         panel.Children.Add(errorText);
 
+        GameServer? added = null;
         var dialog = new ContentDialog
         {
             XamlRoot = _shell.XamlRoot,
@@ -444,14 +536,14 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
                 errorText.Visibility = Visibility.Visible;
                 return;
             }
-            var server = new GameServer { Name = name, Note = noteBox.Text.Trim(), Addresses = addresses };
-            _state.Settings.Servers.Add(server);
+            added = new GameServer { Name = name, Note = noteBox.Text.Trim(), Addresses = addresses };
+            _state.Settings.Servers.Add(added);
             _state.Config.Save();
-            _expanded.Add(server.Id);
-            _ = DetectOneAsync(server);
+            _expanded.Add(added.Id);
         };
         await dialog.ShowAsync();
         Rebuild();
+        if (added is not null) await DetectOneAsync(added);
     }
 
     private static List<ServerAddress> ParseAddressLines(string text, out string error)
@@ -520,6 +612,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         _state.Config.Save();
         _results.Remove(server.Id);
         _expanded.Remove(server.Id);
+        _ui.Remove(server.Id);
         Rebuild();
     }
 }
