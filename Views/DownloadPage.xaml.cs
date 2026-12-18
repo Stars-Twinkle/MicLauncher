@@ -32,7 +32,12 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private bool _loaded;
     private bool _filtering;
     private bool _installing;
-    private bool _communityMode;
+    private DownloadSection _section = DownloadSection.Root;
+
+    private enum DownloadSection { Root, Vanilla, Community, CommunityProject }
+
+    /// <summary>社区相关视图（社区列表 / 项目详情）是否处于当前层级。</summary>
+    private bool _communityMode => _section is DownloadSection.Community or DownloadSection.CommunityProject;
     private CancellationTokenSource? _detailCts;
     private CancellationTokenSource? _loaderCts;
     private string _loaderKind = "vanilla";
@@ -64,10 +69,10 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     public async Task OnShownAsync()
     {
         SourceLabel.Text = _state.Settings.DownloadSource == "BMCLAPI" ? "BMCLAPI 镜像源" : "MOJANG 官方源";
-        // 页面是缓存复用的，回来时按当前页签重新校正一次可见性，
+        // 页面是缓存复用的，回来时按当前层级重新校正一次可见性，
         // 避免异步搜索 / 详情页残留把别的层盖上来。
-        _communityMode = DownloadModeBar.SelectedItem == DownloadModeBar.Items[1];
-        ApplyModeVisibility();
+        ApplySectionVisibility();
+        BuildBreadcrumb();
         RefreshCommunityFilters();
         if (!_loaded) await LoadManifestAsync(false);
         else
@@ -75,6 +80,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             await _state.RefreshVersionsAsync();
             ApplyFilter();
         }
+        if (_section == DownloadSection.Community && _communityItems.Count == 0) await SearchCommunityAsync();
     }
 
     private async Task LoadManifestAsync(bool force)
@@ -448,35 +454,140 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         VersionNameBox.Text = _selected.Id + suffix;
     }
 
-    private async void DownloadModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    // ---------------- 页面层级导航：Windows 设置风格面包屑（下载游戏 > 原版 / 社区 / 项目名） ----------------
+
+    private void RootVanilla_Click(object sender, RoutedEventArgs e) => _ = GoToSectionAsync(DownloadSection.Vanilla);
+
+    private void RootCommunity_Click(object sender, RoutedEventArgs e) => _ = GoToSectionAsync(DownloadSection.Community);
+
+    private void Breadcrumb_Click(object sender, RoutedEventArgs e)
     {
-        _communityMode = sender.SelectedItem == sender.Items[1];
-        ApplyModeVisibility();
-        PageTitle.Text = _communityMode ? "社区内容" : "下载游戏";
-        PageSubtitle.Text = _communityMode
-            ? "从 Modrinth 或 CurseForge 下载 Mod、整合包、数据包、资源包与光影。"
-            : "选择版本，并在同一次安装中附加 Fabric、Quilt、Forge 或 NeoForge。";
-        AnimateIn(_communityMode ? CommunityView : VanillaContent);
-        if (_communityMode && _communityItems.Count == 0) await SearchCommunityAsync();
+        if ((sender as FrameworkElement)?.Tag is not string tag) return;
+        DownloadSection? target = tag switch
+        {
+            "root" => DownloadSection.Root,
+            "vanilla" => DownloadSection.Vanilla,
+            "community" => DownloadSection.Community,
+            _ => null
+        };
+        if (target is null || target == _section) return;
+        _ = GoToSectionAsync(target.Value);
+    }
+
+    private async Task GoToSectionAsync(DownloadSection section)
+    {
+        var previous = _section;
+        _section = section;
+        if (previous == DownloadSection.CommunityProject && section != DownloadSection.CommunityProject)
+            ResetCommunityDetailState();
+        ApplySectionVisibility();
+        BuildBreadcrumb();
+        AnimateIn(CurrentSectionElement());
+        if (section == DownloadSection.Community && _communityItems.Count == 0)
+            await SearchCommunityAsync();
+        else if (section == DownloadSection.Vanilla && !_loaded)
+            await LoadManifestAsync(false);
+    }
+
+    private FrameworkElement CurrentSectionElement() => _section switch
+    {
+        DownloadSection.Root => RootView,
+        DownloadSection.Vanilla => VanillaContent,
+        DownloadSection.Community => CommunityView,
+        _ => CommunityDetailView
+    };
+
+    /// <summary>
+    /// 按当前层级统一设置四个视图（根列表 / 原版 / 社区列表 / 社区项目详情）的可见性。
+    /// 只有这里和打开项目详情时能改这几个 Visibility —— 异步搜索回来时不能强行盖页。
+    /// </summary>
+    private void ApplySectionVisibility()
+    {
+        RootView.Visibility = _section == DownloadSection.Root ? Visibility.Visible : Visibility.Collapsed;
+        VanillaContent.Visibility = _section == DownloadSection.Vanilla ? Visibility.Visible : Visibility.Collapsed;
+        CommunityView.Visibility = _section == DownloadSection.Community ? Visibility.Visible : Visibility.Collapsed;
+        CommunityDetailView.Visibility = _section == DownloadSection.CommunityProject ? Visibility.Visible : Visibility.Collapsed;
+        VanillaToolbar.Visibility = _section == DownloadSection.Vanilla ? Visibility.Visible : Visibility.Collapsed;
+        HeaderTools.Visibility = _section == DownloadSection.Vanilla ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
-    /// 按当前页签统一设置三层的可见性。
-    ///
-    /// 只有这里（以及明确的"打开/关闭社区详情"）能改这几个 Visibility。
-    /// 之前 <see cref="SearchCommunityAsync"/> 会在响应回来时无条件把 CommunityView
-    /// 设为可见，导致切回「原版游戏」后社区列表又盖上来。
+    /// 重建面包屑：「下载游戏 › 原版」「下载游戏 › 社区」「下载游戏 › 社区 › 项目名」。
+    /// 当前级是普通文本；前面的每一级都是可点击按钮（点击即回退到该层级），没有单独的返回按钮。
     /// </summary>
-    private void ApplyModeVisibility()
+    private void BuildBreadcrumb()
     {
-        CommunityDetailView.Visibility = Visibility.Collapsed;
-        VanillaContent.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
-        CommunityView.Visibility = _communityMode ? Visibility.Visible : Visibility.Collapsed;
-        SearchBox.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
-        FilterCombo.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
-        VersionCount.Visibility = _communityMode ? Visibility.Collapsed : Visibility.Visible;
+        BreadcrumbBar.Children.Clear();
+        var crumbs = new List<(string Label, string? Tag)>();
+        switch (_section)
+        {
+            case DownloadSection.Root:
+                crumbs.Add(("下载游戏", null));
+                break;
+            case DownloadSection.Vanilla:
+                crumbs.Add(("下载游戏", "root"));
+                crumbs.Add(("原版", null));
+                break;
+            case DownloadSection.Community:
+                crumbs.Add(("下载游戏", "root"));
+                crumbs.Add(("社区", null));
+                break;
+            case DownloadSection.CommunityProject:
+                crumbs.Add(("下载游戏", "root"));
+                crumbs.Add(("社区", "community"));
+                var projectName = _communitySelected?.Name ?? "项目";
+                if (projectName.Length > 24) projectName = projectName[..24] + "…";
+                crumbs.Add((projectName, null));
+                break;
+        }
+
+        for (var i = 0; i < crumbs.Count; i++)
+        {
+            var (label, tag) = crumbs[i];
+            var isCurrent = i == crumbs.Count - 1;
+            if (isCurrent)
+            {
+                BreadcrumbBar.Children.Add(new TextBlock
+                {
+                    Text = label, FontSize = 26, FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0)
+                });
+            }
+            else
+            {
+                var button = new Button
+                {
+                    Content = label, Tag = tag, FontSize = 26, FontWeight = FontWeights.SemiBold,
+                    Padding = new Thickness(6, 0, 6, 2), MinWidth = 0, MinHeight = 0,
+                    Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+                    CornerRadius = new CornerRadius(6), VerticalAlignment = VerticalAlignment.Center
+                };
+                ToolTipService.SetToolTip(button, "返回" + label);
+                button.Click += Breadcrumb_Click;
+                BreadcrumbBar.Children.Add(button);
+            }
+            if (!isCurrent)
+            {
+                BreadcrumbBar.Children.Add(new FontIcon
+                {
+                    Glyph = "\uE76C", FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+                    Margin = new Thickness(4, 5, 4, 0)
+                });
+            }
+        }
     }
 
+    private void ResetCommunityDetailState()
+    {
+        DetailFileList.SelectedIndex = -1;
+        DetailFilesSource.Source = null;
+        DetailVersionBar.Children.Clear();
+        _detailVersion = "";
+        _communityFile = null;
+        DetailDownloadButton.IsEnabled = false;
+        DetailDependencyText.Text = "";
+    }
     /// <summary>取消后清理：删除 .part 残片；目标文件若是本次新建的也一并删除（原有文件不动）。</summary>
     private static void DeletePartialDownload(string? path, bool existedBefore)
     {
@@ -591,11 +702,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
                 string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader,
                 0, CommunityPageSize);
-            // A search can finish after the user opened a project; never throw
-            // the list back over the full-width project page.
-            if (CommunityDetailView.Visibility == Visibility.Visible) return;
-            // 同理：用户可能已经切回「原版游戏」，此时只更新数据，不要改可见性。
-            if (!_communityMode) return;
+            // 搜索回来时用户可能已离开社区列表（原版 / 根 / 项目详情）→ 只丢弃 UI 更新，不改可见性。
+            if (_section != DownloadSection.Community) return;
             _communityItems.Clear();
             _communityFile = null;
             _communityFiles = new List<CommunityFile>();
@@ -605,8 +713,6 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             DetailDownloadButton.IsEnabled = false;
             CommunityDependencyText.Text = "";
             DetailDependencyText.Text = "";
-            CommunityDetailView.Visibility = Visibility.Collapsed;
-            CommunityView.Visibility = Visibility.Visible;
             DetailVersionBar.Children.Clear();
             foreach (var item in items) _communityItems.Add(item);
             _communityOffset = items.Count;
@@ -713,24 +819,11 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
         DetailProjectButton.Content = item.Source == "curseforge" ? "转到 CurseForge" : "转到 Modrinth";
         DetailProjectButton.Tag = item.PageUrl;
         DetailProjectButton.IsEnabled = !string.IsNullOrWhiteSpace(item.PageUrl);
-        CommunityView.Visibility = Visibility.Collapsed;
-        CommunityDetailView.Visibility = Visibility.Visible;
+        _section = DownloadSection.CommunityProject;
+        ApplySectionVisibility();
+        BuildBreadcrumb();
         AnimateIn(CommunityDetailView);
         await LoadCommunityFilesAsync(item);
-    }
-
-    private void CommunityBack_Click(object sender, RoutedEventArgs e)
-    {
-        CommunityDetailView.Visibility = Visibility.Collapsed;
-        CommunityView.Visibility = Visibility.Visible;
-        AnimateIn(CommunityView);
-        DetailFileList.SelectedIndex = -1;
-        DetailFilesSource.Source = null;
-        DetailVersionBar.Children.Clear();
-        _detailVersion = "";
-        _communityFile = null;
-        DetailDownloadButton.IsEnabled = false;
-        DetailDependencyText.Text = "";
     }
 
     private void DetailProject_Click(object sender, RoutedEventArgs e)
