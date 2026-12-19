@@ -39,7 +39,20 @@
                         </Grid>
                         <Border Height="1" Background="{ThemeResource CardStrokeColorDefaultBrush}" />
                         <StackPanel Padding="18,14" Spacing="8">
-                            <TextBlock x:Name="MainStatusText" Text="MicLauncher 未激活" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="MainStatusText" Text="MicLauncher 未激活" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <!-- 许可证有效时显示：类型文字 + 对应纯色钩子（未激活 / 失效不显示） -->
+                                <Border x:Name="TypeBadge" Grid.Column="1" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="6" Padding="8,4" VerticalAlignment="Center" Visibility="Collapsed">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Image x:Name="TypeBadgeHook" Width="20" Height="20" Stretch="Uniform" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="TypeBadgeText" Text="赞助者" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
                             <TextBlock x:Name="LicenseDetailText" FontSize="12" TextWrapping="Wrap"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
                             <InfoBar x:Name="UnboundWarning" IsOpen="False" IsClosable="False" Severity="Warning"
@@ -87,7 +100,7 @@
                         </StackPanel>
                         <StackPanel Spacing="2">
                             <TextBlock Text="将 MicLauncher 账户关联到数字许可证" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,0" />
-                            <TextBlock Text="登录 MicLauncher 账户后，在激活状态处点「关联当前账户」。关联成功后同一账户在其他设备登录会自动带着已激活状态，无需重新输入激活码。"
+                            <TextBlock Text="登录 MicLauncher 账户后，在激活状态处点「关联当前账户」。关联成功后同一账户在其他设备登录会自动带着已激活状态，无需重新输入激活码。关联后，你的昵称与许可证类型会显示在官网 / 客户端的鸣谢名单中。"
                                        Style="{StaticResource SettingDescriptionStyle}" />
                         </StackPanel>
                         <StackPanel Spacing="2">

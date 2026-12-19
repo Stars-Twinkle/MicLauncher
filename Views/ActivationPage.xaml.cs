@@ -2,6 +2,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using MicLauncher.Services;
 
 namespace MicLauncher.Views;
@@ -72,6 +73,22 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
         MainStatusText.Text = bound
             ? "MicLauncher 已使用与 MicLauncher 账户关联的数字许可证激活"
             : activated ? "MicLauncher 已激活" : "MicLauncher 未激活";
+
+        // 许可证有效时在激活信息右侧显示：类型文字 + 对应纯色钩子；未激活 / 失效 / 未知类型不显示。
+        var kind = activated ? LicenseService.NormalizeKind(_local?.Kind) : "";
+        if (kind.Length > 0)
+        {
+            var hookUri = LicenseService.KindHookUri(kind);
+            TypeBadgeHook.Source = new BitmapImage(new Uri(hookUri));
+            TypeBadgeText.Text = LicenseService.KindLabel(kind);
+            TypeBadge.Visibility = Visibility.Visible;
+            ToolTipService.SetToolTip(TypeBadge, "数字许可证类型：" + LicenseService.KindLabel(kind));
+        }
+        else
+        {
+            TypeBadge.Visibility = Visibility.Collapsed;
+            TypeBadgeHook.Source = null;
+        }
 
         LicenseDetailText.Visibility = activated ? Visibility.Visible : Visibility.Collapsed;
         if (activated && _local is not null)
@@ -301,10 +318,13 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
             var boundFromApi = string.Equals(act.Outcome.Status, "bound", StringComparison.OrdinalIgnoreCase);
             var sameLicense = existing is not null && string.Equals(existing.LicenseHash, act.Outcome.LicenseHash, StringComparison.OrdinalIgnoreCase);
 
+            var activatedKind = LicenseService.NormalizeKind(act.Outcome.Kind);
+            if (activatedKind.Length == 0 && sameLicense) activatedKind = LicenseService.NormalizeKind(existing!.Kind);
             var local = new LocalLicense
             {
                 LicenseHash = act.Outcome.LicenseHash,
                 Code = act.Code,
+                Kind = activatedKind,
                 DeviceId = deviceId,
                 ActivatedAt = sameLicense && !string.IsNullOrWhiteSpace(existing!.ActivatedAt) ? existing.ActivatedAt : now,
                 Source = "code",
@@ -356,7 +376,7 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
                 });
                 panel.Children.Add(new TextBlock
                 {
-                    Text = "关联后同一账户在其他设备登录会自动带着已激活状态。\n不关联账户：重装系统、更换设备、清除本地数据或设备损坏后可能无法恢复；激活码只能成功激活一次。",
+                    Text = "关联后同一账户在其他设备登录会自动带着已激活状态。\n不关联账户：重装系统、更换设备、清除本地数据或设备损坏后可能无法恢复；激活码只能成功激活一次。\n关联后，昵称与许可证类型会显示在官网 / 客户端鸣谢名单中。",
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
                     LineHeight = 19,

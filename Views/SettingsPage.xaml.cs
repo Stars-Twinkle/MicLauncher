@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
 using MicLauncher.Services;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
@@ -16,6 +17,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private readonly AppState _state = App.State;
     private readonly MainWindow _shell = App.Shell!;
     private bool _loading;
+    private bool _creditsLoading;
     // 重入守卫：更新安装 / Java 下载都别让用户连点两次并发执行。
     private bool _updateInstalling;
     private bool _javaInstalling;
@@ -36,6 +38,8 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         ApplySectionVisibility();
         BuildBreadcrumb();
         LoadValues();
+        // 重新进入设置页时若正停在「关于」，刷新鸣谢（有 60 秒缓存，不会每次都请求）。
+        if (_section == SettingsSection.About) _ = LoadCreditsAsync(force: false);
         return Task.CompletedTask;
     }
 
@@ -620,6 +624,8 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         ApplySectionVisibility();
         BuildBreadcrumb();
         AnimateIn(CurrentSectionElement());
+        // 进入「关于」子页时懒加载鸣谢名单（不阻塞设置页初始化/切换）。
+        if (section == SettingsSection.About) _ = LoadCreditsAsync(force: false);
     }
 
     private FrameworkElement CurrentSectionElement() => _section switch
@@ -695,6 +701,143 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         });
     }
 
+    // ---------------- 设置 › 关于 › 鸣谢（第三级列表） ----------------
+
+    private async Task LoadCreditsAsync(bool force)
+    {
+        if (_creditsLoading) return;
+        _creditsLoading = true;
+        try
+        {
+            if (!force && CreditsService.TryGetCached(out var cached))
+            {
+                RenderCredits(cached);
+                return;
+            }
+            ShowCreditsLoading();
+            var (ok, items, _) = await CreditsService.GetCreditsAsync(force);
+            if (!ok)
+            {
+                ShowCreditsError();
+                return;
+            }
+            RenderCredits(items);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("加载鸣谢名单失败", ex);
+            ShowCreditsError();
+        }
+        finally
+        {
+            _creditsLoading = false;
+        }
+    }
+
+    private void ShowCreditsLoading()
+    {
+        CreditsLoading.Visibility = Visibility.Visible;
+        CreditsRetryButton.Visibility = Visibility.Collapsed;
+        CreditsEmptyText.Visibility = Visibility.Collapsed;
+        CreditsListPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowCreditsError()
+    {
+        CreditsLoading.Visibility = Visibility.Collapsed;
+        CreditsRetryButton.Visibility = Visibility.Visible;
+        CreditsEmptyText.Visibility = Visibility.Collapsed;
+        CreditsListPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void RenderCredits(List<CreditItem> items)
+    {
+        CreditsLoading.Visibility = Visibility.Collapsed;
+        CreditsRetryButton.Visibility = Visibility.Collapsed;
+        CreditsListPanel.Children.Clear();
+        CreditsListPanel.Visibility = Visibility.Collapsed;
+        CreditsEmptyText.Visibility = Visibility.Collapsed;
+        if (items.Count == 0)
+        {
+            CreditsEmptyText.Visibility = Visibility.Visible;
+            return;
+        }
+
+        // 按类型分组：开发者 → 测试人员 → 赞助者 → 特别鸣谢；每个名字旁带对应纯色钩子（+可选小头像）。
+        foreach (var kind in CreditsService.KindOrder)
+        {
+            var group = items.Where(x => x.Kind == kind).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            if (group.Count == 0) continue;
+            var groupPanel = new StackPanel { Spacing = 6 };
+            groupPanel.Children.Add(new TextBlock
+            {
+                Text = CreditsService.KindLabel(kind),
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            foreach (var item in group)
+                groupPanel.Children.Add(BuildCreditRow(item, kind));
+            CreditsListPanel.Children.Add(groupPanel);
+        }
+
+        if (CreditsListPanel.Children.Count == 0)
+        {
+            CreditsEmptyText.Visibility = Visibility.Visible;
+            return;
+        }
+        CreditsListPanel.Visibility = Visibility.Visible;
+    }
+
+    private static FrameworkElement BuildCreditRow(CreditItem item, string kind)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
+        var avatar = (item.AvatarUrl ?? "").Trim();
+        if (avatar.Length > 0)
+        {
+            var uriText = avatar.StartsWith("//", StringComparison.Ordinal) ? "https:" + avatar
+                : avatar.StartsWith("/", StringComparison.Ordinal) ? "https://auth.miclauncher.cn" + avatar
+                : avatar;
+            if (Uri.TryCreate(uriText, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                try
+                {
+                    var pic = new PersonPicture { Width = 22, Height = 22, DisplayName = item.Name };
+                    var bmp = new BitmapImage { UriSource = uri };
+                    bmp.ImageFailed += (_, _) => { try { pic.ProfilePicture = null; } catch { } };
+                    pic.ProfilePicture = bmp;
+                    row.Children.Add(pic);
+                }
+                catch (Exception)
+                {
+                    // 头像加载失败：不影响名字与钩子展示
+                }
+            }
+        }
+        row.Children.Add(new TextBlock
+        {
+            Text = item.Name,
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.NoWrap
+        });
+        row.Children.Add(new Image
+        {
+            Source = new BitmapImage(new Uri(CreditsService.KindHookUri(kind))),
+            Width = 17,
+            Height = 17,
+            Stretch = Stretch.Uniform,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        ToolTipService.SetToolTip(row, CreditsService.KindLabel(kind) + " · " + item.Name);
+        return row;
+    }
+
+    private async void CreditsRetry_Click(object sender, RoutedEventArgs e)
+    {
+        await LoadCreditsAsync(force: true);
+    }
     private static void AnimateIn(FrameworkElement element)
     {
         element.Opacity = 0;

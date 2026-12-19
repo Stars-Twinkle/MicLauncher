@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
 using MicLauncher.Models;
 using MicLauncher.Services;
 using MicLauncher.Views;
@@ -44,6 +45,9 @@ public sealed partial class MainWindow : Window, IDialogService
         RootGrid.Loaded += MainWindow_Loaded;
         _state.PropertyChanged += State_PropertyChanged;
         _state.AccountsChanged += (_, _) => UpdatePaneAccount();
+        // MicLauncher 账户（登录 / 退出 / 资料更新 / 会话失效）变化时刷新侧栏顶部账户区。
+        // 认证服务可能从后台线程触发事件，这里统一切回 UI 线程。
+        _state.MiclauncherAuthChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdatePaneAccount);
         // 有新任务（下载 / 安装 / 启动）开始时自动切到「任务列表」，让进度立即可见。
         _state.Tasks.TaskStarted += OnTaskStarted;
         // 固定任务列表的 UI 线程 Dispatcher，避免首个任务从后台线程建立时跨线程改集合。
@@ -237,13 +241,73 @@ public sealed partial class MainWindow : Window, IDialogService
     private void Account_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         => UpdatePaneAccount();
 
+    /// <summary>
+    /// 侧栏最上方账户区：显示当前登录的 MicLauncher 账户（不再显示 MC 账户）。
+    /// 已登录：名称 = DisplayName（非空）否则 Email；第二行 = Email；头像 = AvatarUrl（远程加载，失败回退 initials）。
+    /// 未登录：名称「未登录」、第二行提示登录。点击仍进入账户页。
+    /// </summary>
     private void UpdatePaneAccount()
     {
-        var account = _state.SelectedAccount;
-        PaneAccountName.Text = account?.Name ?? "未登录";
-        PaneAccountKind.Text = account?.KindName ?? "点击此处登录账户";
-        PaneAvatar.DisplayName = account?.Name ?? "未登录";
-        PaneAvatar.ProfilePicture = account?.Avatar;
+        try
+        {
+            if (!DispatcherQueue.HasThreadAccess)
+            {
+                DispatcherQueue.TryEnqueue(UpdatePaneAccount);
+                return;
+            }
+            var auth = _state.MlAuth;
+            if (auth.IsSignedIn)
+            {
+                var email = auth.Email;
+                var display = !string.IsNullOrWhiteSpace(auth.DisplayName) ? auth.DisplayName.Trim() : email;
+                PaneAccountName.Text = display;
+                PaneAccountKind.Text = email;
+                PaneAvatar.DisplayName = display;
+                PaneAvatar.ProfilePicture = null;
+
+                var raw = (auth.AvatarUrl ?? "").Trim();
+                if (raw.Length > 0)
+                {
+                    var uriText = raw.StartsWith("//", StringComparison.Ordinal) ? "https:" + raw
+                        : raw.StartsWith("/", StringComparison.Ordinal) ? "https://auth.miclauncher.cn" + raw
+                        : raw;
+                    if (Uri.TryCreate(uriText, UriKind.Absolute, out var uri) &&
+                        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+                    {
+                        try
+                        {
+                            var bmp = new BitmapImage { UriSource = uri };
+                            bmp.ImageFailed += (_, _) =>
+                            {
+                                if (ReferenceEquals(PaneAvatar.ProfilePicture, bmp))
+                                {
+                                    PaneAvatar.ProfilePicture = null;
+                                    PaneAvatar.DisplayName = display;
+                                }
+                            };
+                            PaneAvatar.ProfilePicture = bmp;
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warn("加载侧栏账户头像失败", ex);
+                        }
+                    }
+                }
+                ToolTipService.SetToolTip(AccountCardButton, "MicLauncher 账户：" + email);
+            }
+            else
+            {
+                PaneAccountName.Text = "未登录";
+                PaneAccountKind.Text = "点击此处登录 MicLauncher 账户";
+                PaneAvatar.DisplayName = "未登录";
+                PaneAvatar.ProfilePicture = null;
+                ToolTipService.SetToolTip(AccountCardButton, "登录 MicLauncher 账户");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("刷新侧栏账户信息失败", ex);
+        }
     }
 
     public Task NavigateToAsync(string key)

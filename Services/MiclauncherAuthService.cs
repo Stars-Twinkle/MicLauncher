@@ -115,6 +115,7 @@ public sealed class MiclauncherAuthService
         _state.Settings.MiclauncherSession = SecretProtector.Protect(cookie);
         _state.Config.Save();
         Log.Info($"MicLauncher 账号登录成功：{userEmail}");
+        _state.NotifyMiclauncherAuthChanged();
         return new LoginResult(true, userEmail, null);
     }
 
@@ -156,6 +157,7 @@ public sealed class MiclauncherAuthService
                         ApplyMsFields(u);
                         if (before != (_state.Settings.MiclauncherEmail, _state.Settings.MiclauncherDisplayName, _state.Settings.MiclauncherAvatarUrl, _state.Settings.MiclauncherMsOid, _state.Settings.MiclauncherMsName, _state.Settings.MiclauncherMsEmail))
                             _state.Config.Save();
+                        _state.NotifyMiclauncherAuthChanged();
                         return (true, _state.Settings.MiclauncherEmail);
                     }
                 }
@@ -230,6 +232,7 @@ public sealed class MiclauncherAuthService
                     _state.Settings.MiclauncherAvatarUrl = av.GetString() ?? "";
                 ApplyMsFields(u);
                 _state.Config.Save();
+                _state.NotifyMiclauncherAuthChanged();
                 return new LoginResult(true, Email, null);
             }
             if (root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String)
@@ -591,6 +594,7 @@ public sealed class MiclauncherAuthService
         _state.Settings.MiclauncherMsEmail = "";
         _state.Settings.MiclauncherSession = "";
         _state.Config.Save();
+        _state.NotifyMiclauncherAuthChanged();
     }
 
     /// <summary>从 login 响应的 Set-Cookie 里取 ml_sess 值（session_start + regenerate 可能有多条，取最后一条）。</summary>

@@ -374,7 +374,23 @@
                             </Border>
                         </Grid>
                     </Border>
-                </StackPanel>
+
+                    <!-- 鸣谢（设置 → 关于 → 鸣谢；进入关于子页时懒加载） -->
+                    <Border Style="{StaticResource CardStyle}" Padding="16,14">
+                        <StackPanel Spacing="10">
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="鸣谢" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="鸣谢 · 感谢每一位支持 MicLauncher 的人" Style="{StaticResource SettingDescriptionStyle}" />
+                            </StackPanel>
+                            <StackPanel x:Name="CreditsLoading" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Visibility="Collapsed">
+                                <ProgressRing Width="18" Height="18" IsActive="True" />
+                                <TextBlock Text="正在加载鸣谢名单…" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <HyperlinkButton x:Name="CreditsRetryButton" Content="鸣谢名单加载失败，点击重试" FontSize="12" Padding="0" Click="CreditsRetry_Click" Visibility="Collapsed" />
+                            <TextBlock x:Name="CreditsEmptyText" Text="暂时还没有鸣谢名单" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                            <StackPanel x:Name="CreditsListPanel" Spacing="12" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>                </StackPanel>
             </ScrollViewer>
         </Grid>
         <TextBlock x:Name="SaveStatus" Grid.Row="2" Text="所有设置均保存在本机，修改后立即生效。" Style="{StaticResource MutedTextStyle}" Margin="2,0,0,0" />

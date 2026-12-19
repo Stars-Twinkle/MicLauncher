@@ -110,6 +110,12 @@ public sealed class AppState : INotifyPropertyChanged
     public event EventHandler? AccountsChanged;
     public event EventHandler? VersionsChanged;
 
+    /// <summary>MicLauncher 账户登录态 / 资料变化（登录、退出、资料更新、会话失效）。</summary>
+    public event EventHandler? MiclauncherAuthChanged;
+
+    /// <summary>通知界面刷新 MicLauncher 账户信息（可能来自后台线程，订阅方自行切回 UI 线程）。</summary>
+    public void NotifyMiclauncherAuthChanged() => MiclauncherAuthChanged?.Invoke(this, EventArgs.Empty);
+
     public async Task InitializeAsync()
     {
         Config.Load();

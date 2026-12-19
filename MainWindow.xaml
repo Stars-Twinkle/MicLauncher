@@ -44,7 +44,7 @@
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                 <TextBlock x:Name="PaneAccountName" Text="未登录" FontSize="13"
                                            FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock x:Name="PaneAccountKind" Text="点击此处登录账户" FontSize="11"
+                                <TextBlock x:Name="PaneAccountKind" Text="点击此处登录 MicLauncher 账户" FontSize="11"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            TextTrimming="CharacterEllipsis"/>
                             </StackPanel>

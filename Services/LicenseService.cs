@@ -24,6 +24,8 @@ public sealed class LocalLicense
 {
     [JsonPropertyName("license_hash")] public string LicenseHash { get; set; } = "";
     [JsonPropertyName("code")] public string Code { get; set; } = "";
+    /// <summary>许可证类型：developer | tester | sponsor | special（旧本地文件可能缺省，联网校验后回写）。</summary>
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
     [JsonPropertyName("device_id")] public string DeviceId { get; set; } = "";
     [JsonPropertyName("activated_at")] public string ActivatedAt { get; set; } = "";
     /// <summary>code = 本机输入激活码激活；account = 登录账户后由账户关联带入。</summary>
@@ -39,7 +41,8 @@ public sealed record ActivateOutcome(
     string Status,
     bool Already,
     string Error,
-    string Message);
+    string Message,
+    string Kind = "");
 
 public sealed record VerifyOutcome(
     bool Ok,
@@ -49,7 +52,8 @@ public sealed record VerifyOutcome(
     string LicenseHash,
     string Reason,
     string Error,
-    string Message);
+    string Message,
+    string Kind = "");
 
 /// <summary>一次刷新激活状态的结果。</summary>
 public sealed record LicenseRefreshResult(
@@ -159,6 +163,31 @@ public static class LicenseService
         return id;
     }
 
+    // ------------------------------------------------------------------ kind helpers
+
+    /// <summary>规范化许可证类型；只接受 developer | tester | sponsor | special，其余返回空串。</summary>
+    public static string NormalizeKind(string? kind)
+    {
+        var k = (kind ?? "").Trim().ToLowerInvariant();
+        return k is "developer" or "tester" or "sponsor" or "special" ? k : "";
+    }
+
+    public static string KindLabel(string? kind) => NormalizeKind(kind) switch
+    {
+        "developer" => "开发者",
+        "tester" => "测试人员",
+        "sponsor" => "赞助者",
+        "special" => "特别鸣谢",
+        _ => ""
+    };
+
+    /// <summary>纯色钩子素材（Assets/Hooks/hook-{kind}.png）；无效类型返回空串。</summary>
+    public static string KindHookUri(string? kind)
+    {
+        var k = NormalizeKind(kind);
+        return k.Length == 0 ? "" : "ms-appx:///Assets/Hooks/hook-" + k + ".png";
+    }
+
     // ------------------------------------------------------------------ api calls
 
     /// <summary>激活：POST api /api/license/activate.php。</summary>
@@ -206,8 +235,9 @@ public static class LicenseService
             var already = root.TryGetProperty("already", out var aEl) && aEl.ValueKind == JsonValueKind.True;
             var error = root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() ?? "" : "";
             var message = root.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+            var kind = root.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String ? kEl.GetString() ?? "" : "";
             if (httpOk && ok && hash.Length > 0)
-                return new ActivateOutcome(true, hash, st.Length > 0 ? st : "activated", already, "", message);
+                return new ActivateOutcome(true, hash, st.Length > 0 ? st : "activated", already, "", message, NormalizeKind(kind));
             if (string.IsNullOrWhiteSpace(message))
                 message = error switch
                 {
@@ -273,8 +303,9 @@ public static class LicenseService
             if (revoked) { valid = false; if (reason.Length == 0) reason = "revoked"; }
             var error = root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() ?? "" : "";
             var message = root.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+            var kind = root.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String ? kEl.GetString() ?? "" : "";
             if (httpOk && ok)
-                return new VerifyOutcome(true, valid, st, bound, hash.Length > 0 ? hash : "", reason, "", message);
+                return new VerifyOutcome(true, valid, st, bound, hash.Length > 0 ? hash : "", reason, "", message, NormalizeKind(kind));
             return new VerifyOutcome(false, false, "", false, "", error, error, string.IsNullOrWhiteSpace(message) ? $"校验许可证失败（HTTP {status}）。" : message);
         }
         catch (JsonException)
@@ -303,13 +334,21 @@ public static class LicenseService
             var v = await VerifyAsync(local.LicenseHash, ct).ConfigureAwait(false);
             if (v.Ok && v.Valid)
             {
-                // api 为权威：同步绑定状态
+                // api 为权威：同步绑定状态与许可证类型（旧本地文件缺 kind 时以 verify 为准并回写）
+                var dirty = false;
                 if (local.Bound != v.Bound)
                 {
                     local.Bound = v.Bound;
                     if (!v.Bound) { local.BoundAt = ""; local.AccountEmail = ""; }
-                    try { SaveLocal(local); } catch { }
+                    dirty = true;
                 }
+                var verifiedKind = NormalizeKind(v.Kind);
+                if (verifiedKind.Length > 0 && !string.Equals(local.Kind, verifiedKind, StringComparison.Ordinal))
+                {
+                    local.Kind = verifiedKind;
+                    dirty = true;
+                }
+                if (dirty) { try { SaveLocal(local); } catch { } }
                 return new LicenseRefreshResult(v.Bound ? LicenseStatus.Bound : LicenseStatus.Activated, local, false, null);
             }
             if (v.Ok && !v.Valid)
@@ -345,6 +384,7 @@ public static class LicenseService
                     {
                         LicenseHash = info.LicenseHash.Trim(),
                         Code = "",
+                        Kind = NormalizeKind(v.Kind),
                         DeviceId = EnsureDeviceId(state),
                         ActivatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                         Source = "account",
@@ -371,7 +411,16 @@ public static class LicenseService
         if (local is not null && !string.IsNullOrWhiteSpace(local.LicenseHash))
         {
             var v = await VerifyAsync(local.LicenseHash, ct).ConfigureAwait(false);
-            if (v.Ok && v.Valid) return local.LicenseHash;
+            if (v.Ok && v.Valid)
+            {
+                var verifiedKind = NormalizeKind(v.Kind);
+                if (verifiedKind.Length > 0 && !string.Equals(local.Kind, verifiedKind, StringComparison.Ordinal))
+                {
+                    local.Kind = verifiedKind;
+                    try { SaveLocal(local); } catch { }
+                }
+                return local.LicenseHash;
+            }
         }
 
         if (state.MlAuth.IsSignedIn)
@@ -388,6 +437,7 @@ public static class LicenseService
                         {
                             LicenseHash = info.LicenseHash.Trim(),
                             Code = "",
+                            Kind = NormalizeKind(v.Kind),
                             DeviceId = EnsureDeviceId(state),
                             ActivatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                             Source = "account",
