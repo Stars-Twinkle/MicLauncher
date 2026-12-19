@@ -196,7 +196,7 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
         panel.Children.Add(new TextBlock
         {
             Text = changing
-                ? "更改激活码：输入新的激活码后，将替换本机当前许可证；如已登录并关联账户，会同时更新账户关联的许可证（旧码将被解绑）。"
+                ? "更改激活码：输入新激活码后，将替换本机当前许可证；如已登录并关联账户，会同时把账户关联迁移到新许可证（鸣谢类型也会随新码更新）。原激活码会变为「已替换」（已被使用过，永久失效，无法再次激活或关联）。"
                 : "输入激活码后将在本机激活 MicLauncher；激活必须联网，且每个激活码只能成功激活一次。",
             FontSize = 12.5,
             TextWrapping = TextWrapping.Wrap,
@@ -272,7 +272,10 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
                 box.IsEnabled = false;
                 hint.Text = "正在连接激活服务器验证激活码…";
                 var deviceId = LicenseService.EnsureDeviceId(_state);
-                var outcome = await LicenseService.ActivateAsync(code, deviceId);
+                // 更改激活码：把当前本地许可证 hash 作为 replaces 传入（首次激活不传）。
+                // 这样即使未关联/未登录，本机旧的已激活码也会被服务端置为「已替换」；已关联场景由后续 attach 新码完成迁移并替换旧码。
+                var replacesHash = changing ? LicenseService.LoadLocal()?.LicenseHash : null;
+                var outcome = await LicenseService.ActivateAsync(code, deviceId, replacesHash);
                 if (!outcome.Ok)
                 {
                     errorText.Text = string.IsNullOrWhiteSpace(outcome.Message) ? "激活失败，请稍后重试。" : outcome.Message;

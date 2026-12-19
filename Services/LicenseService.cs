@@ -116,6 +116,18 @@ public static class LicenseService
         return string.Join("-", parts);
     }
 
+    /// <summary>规范化许可证 hash：仅接受 64 位小写十六进制；不合法返回空串。</summary>
+    public static string NormalizeLicenseHash(string? hash)
+    {
+        var h = (hash ?? "").Trim().ToLowerInvariant();
+        if (h.Length != 64) return "";
+        foreach (var c in h)
+        {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return "";
+        }
+        return h;
+    }
+
     public static LocalLicense? LoadLocal()
     {
         try
@@ -191,18 +203,25 @@ public static class LicenseService
     // ------------------------------------------------------------------ api calls
 
     /// <summary>激活：POST api /api/license/activate.php。</summary>
-    public static async Task<ActivateOutcome> ActivateAsync(string code, string deviceId, CancellationToken ct = default)
+    /// <param name="replacesHash">更改激活码时传入当前本地许可证的 license_hash（旧码）；首次激活传 null。
+    /// 仅当它是合法的 64 位十六进制 hash 时才随请求发送（服务端据此把旧码置为 replaced）。</param>
+    public static async Task<ActivateOutcome> ActivateAsync(string code, string deviceId, string? replacesHash = null, CancellationToken ct = default)
     {
         var normalized = NormalizeCode(code);
         if (normalized.Length == 0)
             return new ActivateOutcome(false, "", "", false, "bad_request", "激活码格式不正确：应为 25 位大写字母与数字（XXXXX-XXXXX-XXXXX-XXXXX-XXXXX）。");
         try
         {
-            var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
+            var fields = new Dictionary<string, object?>
             {
                 ["code"] = normalized,
                 ["device_id"] = deviceId
-            });
+            };
+            // 更改激活码：把旧许可证 hash 交给服务端——本机已激活未关联且同设备的旧码会被置为 replaced（永久失效）。
+            // 首次激活不传 replaces；旧 hash 不合法时不发送（已关联场景由 auth attach 新码时迁移并替换旧码）。
+            var replace = NormalizeLicenseHash(replacesHash);
+            if (replace.Length > 0) fields["replaces"] = replace;
+            var payload = JsonSerializer.Serialize(fields);
             using var request = new HttpRequestMessage(HttpMethod.Post, ActivateUrl)
             {
                 Content = new StringContent(payload, Encoding.UTF8, "application/json")
@@ -243,6 +262,7 @@ public static class LicenseService
                 {
                     "invalid_code" => "激活码无效，请检查后重试。",
                     "revoked" => "该激活码已被撤销，无法激活。",
+                    "replaced" => "该激活码已被使用过，无法再次使用。",
                     "used_other_device" => "该激活码已在其他设备上激活，无法在本机使用。请登录已关联该许可证的 MicLauncher 账户。",
                     "bound_other_account" => "该激活码已关联其他 MicLauncher 账户，无法使用。",
                     "bad_request" => "激活请求参数有误，请稍后重试。",
@@ -359,6 +379,7 @@ public static class LicenseService
                 notice = v.Reason switch
                 {
                     "revoked" => "原激活码已被撤销，已按未激活处理。",
+                    "replaced" => "原激活码已变为「已替换」，已按未激活处理。",
                     "bound_other" => "原许可证已关联到其他账户，已按未激活处理。",
                     _ => "原激活码已失效（可能已被更换或解绑），已按未激活处理。"
                 };

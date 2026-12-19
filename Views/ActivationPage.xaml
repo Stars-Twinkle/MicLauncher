@@ -104,6 +104,11 @@
                                        Style="{StaticResource SettingDescriptionStyle}" />
                         </StackPanel>
                         <StackPanel Spacing="2">
+                            <TextBlock Text="更改激活码会怎样" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,0" />
+                            <TextBlock Text="更改激活码并完成关联后，账户与鸣谢类型会迁移到新许可证；原激活码状态会变为「已替换」（已被使用过，永久失效，无法再次激活或关联账户）。如果只在本机激活、未关联账户，旧码同样会被替换而失效。"
+                                       Style="{StaticResource SettingDescriptionStyle}" />
+                        </StackPanel>
+                        <StackPanel Spacing="2">
                             <TextBlock Text="不关联账户会怎样" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,0" />
                             <TextBlock Text="不关联账户时，许可证只保存在本机：重装系统、更换设备、清除本地数据或设备损坏后可能无法恢复；激活码只能成功激活一次。建议激活后尽快关联账户。"
                                        Style="{StaticResource SettingDescriptionStyle}" />

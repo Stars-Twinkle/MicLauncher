@@ -568,6 +568,7 @@ public sealed class MiclauncherAuthService
                     "bound_other_account" => "该激活码已关联到其他 MicLauncher 账户，无法关联到当前账户。",
                     "invalid_license" => "许可证无效，无法关联账户。",
                     "revoked" => "该许可证已被撤销，无法关联账户。",
+                    "replaced" => "该激活码已被使用过，无法关联账户。",
                     "unauthorized" => "账号登录已失效，请重新登录。",
                     "banned" => "该账号已被封禁。",
                     _ => $"关联账户失败（HTTP {(int)response.StatusCode}）。"
