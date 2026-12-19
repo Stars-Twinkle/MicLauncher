@@ -672,7 +672,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         };
         var warnText = new TextBlock
         {
-            Text = "⚠ 覆盖模式：另一侧独有的服务器会被移除，可能造成数据丢失；不勾选则默认合并，两边全部保留。",
+            Text = "⚠ 覆盖模式：会移除另一侧独有的服务器；不勾选则默认合并，保留全部。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 19,
