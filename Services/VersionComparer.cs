@@ -1,7 +1,7 @@
 namespace MicLauncher.Services;
 
 /// <summary>
-/// 轻量 SemVer 比较：支持 1.0.17 / 1.1.0-beta / 1.1.0-beta.1 / 1.1.0-rc.1 / 1.1.0+build。
+/// 轻量 SemVer 比较：支持 1.0.17 / 1.1.0-beta / 1.1.0-beta.1 / 1.1.0-rc.1 / 1.1.0+build，也接受空格写法 "1.1.0 Beta"（等价于 1.1.0-beta）。
 /// 规则：数字核心逐段比较；核心相同则「无预发布标识 &gt; 有预发布标识」（1.1.0 &gt; 1.1.0-beta）；
 /// 预发布标识按 . 分段，数字段按数值比较，数字段 &lt; 字母段，字母段按序数比较。
 /// </summary>
@@ -35,7 +35,7 @@ internal static class VersionComparer
             if (na && nb) cmp = ia.CompareTo(ib);
             else if (na) cmp = -1;
             else if (nb) cmp = 1;
-            else cmp = string.CompareOrdinal(pa, pb);
+            else cmp = string.Compare(pa, pb, StringComparison.OrdinalIgnoreCase);
             if (cmp != 0) return cmp;
         }
         return 0;
@@ -47,11 +47,13 @@ internal static class VersionComparer
         if (s.StartsWith('v') || s.StartsWith('V')) s = s[1..];
         var plus = s.IndexOf('+');
         if (plus >= 0) s = s[..plus];
-        var dash = s.IndexOf('-');
-        var coreText = dash >= 0 ? s[..dash] : s;
-        var preText = dash >= 0 ? s[(dash + 1)..] : "";
-        var core = coreText.Split('.').Select(p => int.TryParse(p, out var n) ? n : 0).ToArray();
-        var pre = preText.Length == 0 ? Array.Empty<string>() : preText.Split('.');
+        // 预发布标识分隔符：'-'（1.1.0-beta）或空格（1.1.0 Beta，官网后台里可以这样写版本号）。
+        var sep = s.IndexOf('-');
+        if (sep < 0) sep = s.IndexOf(' ');
+        var coreText = sep >= 0 ? s[..sep] : s;
+        var preText = sep >= 0 ? s[(sep + 1)..].Trim() : "";
+        var core = coreText.Trim().Split('.').Select(p => int.TryParse(p, out var n) ? n : 0).ToArray();
+        var pre = preText.Length == 0 ? Array.Empty<string>() : preText.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return (core, pre);
     }
 }
