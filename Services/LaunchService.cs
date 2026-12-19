@@ -216,7 +216,26 @@ public sealed class LaunchService
 
     private static string SanitizeCommandLine(string command, Account account)
     {
-        command = Regex.Replace(command, @"(--accessToken\s+)\S+", "$1<redacted>");
+        // 旧版本（1.6.x 及更早）参数里可能带会话令牌，绝不能写进 gameDir/logs/mic-*.log（分享日志会泄露会话）：
+        //   --accessToken <token> | --accessToken=<token>
+        //   --session token:<accessToken>:<uuid> | --session <token>:<uuid> | ${auth_session} 展开后的裸 token
+        command = Regex.Replace(command, @"(--accessToken(?:\s+|=))\S+", "$1<redacted>", RegexOptions.IgnoreCase);
+        command = Regex.Replace(command, @"(--session(?:\s+|=))\S+", "$1<redacted>", RegexOptions.IgnoreCase);
+        command = Regex.Replace(command, @"token:[^:\s]+:[^\s]+", "token:<redacted>:<uuid>", RegexOptions.IgnoreCase);
+        // 兜底：若 access token 仍以其它形式（旧版模板直接展开）出现在命令行任意位置，一并抹掉。
+        if (account.IsMicrosoft)
+        {
+            try
+            {
+                var token = SecretProtector.Unprotect(account.ProtectedAccessToken);
+                if (!string.IsNullOrEmpty(token) && token.Length >= 8)
+                    command = command.Replace(token, "<redacted>", StringComparison.Ordinal);
+            }
+            catch
+            {
+                // 解密失败不影响日志脱敏的其它规则
+            }
+        }
         return command;
     }
 

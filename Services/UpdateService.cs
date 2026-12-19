@@ -522,18 +522,32 @@ public sealed class UpdateService
         CancellationToken ct = default)
     {
         var asset = info.Installer ?? throw new InvalidOperationException("该版本没有提供 Setup 安装包，可在 Releases 页面手动下载。");
+        // 资产名来自网络（官网/GitHub 响应）：只接受纯文件名 + .exe，拒绝路径分隔符 / .. / 非法字符，防目录穿越写出。
+        var safeName = (asset.Name ?? "").Trim();
+        if (safeName.Length == 0 || safeName != Path.GetFileName(safeName) || safeName.Contains("..")
+            || safeName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || !safeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("更新包文件名不合法，已拒绝下载。");
         var dir = Path.Combine(ConfigService.CacheDirectory, "updates");
         Directory.CreateDirectory(dir);
-        var target = Path.Combine(dir, asset.Name);
+        var target = Path.GetFullPath(Path.Combine(dir, safeName));
+        var fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!target.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("更新包路径不合法，已拒绝下载。");
+        // 官网更新清单始终提供 SHA-256：缺失即拒绝（不下载、不执行无法校验的安装包）。
+        // GitHub Releases API 不提供 digest，GitHub 源在下面仅接受 https 链接，校验不了哈希时会有明确提示。
+        if (UseOfficial && string.IsNullOrWhiteSpace(asset.Sha256))
+            throw new InvalidOperationException("官网更新清单缺少 SHA-256 校验值，已拒绝下载。");
 
         if (File.Exists(target) && asset.Size > 0 && new FileInfo(target).Length == asset.Size)
         {
-            if (string.IsNullOrWhiteSpace(asset.Sha256) || VerifySha256(target, asset.Sha256))
+            var reusable = string.IsNullOrWhiteSpace(asset.Sha256) ? !UseOfficial : VerifySha256(target, asset.Sha256);
+            if (reusable)
             {
                 Log.Info($"更新包已存在，直接使用：{target}");
                 return target;
             }
-            Log.Warn("已下载的更新包 SHA-256 不匹配，删除后重新下载。");
+            Log.Warn("已下载的更新包 SHA-256 不匹配或缺少校验值，删除后重新下载。");
             try { File.Delete(target); } catch { }
         }
 
@@ -550,6 +564,13 @@ public sealed class UpdateService
         Exception? last = null;
         foreach (var url in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            // 只允许 https 下载源（拒绝 http / 非绝对地址），防止更新源被降级篡改。
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                last ??= new IOException("没有可用的 https 更新源");
+                Log.Warn($"跳过非 https 或无效的更新源：{url}");
+                continue;
+            }
             try
             {
                 await HttpService.DownloadFileAsync(url, target, n =>
@@ -567,12 +588,20 @@ public sealed class UpdateService
                     });
                 }, ct, total).ConfigureAwait(false);
 
-                // 完整性校验：官网 API / GitHub API 提供了 sha256 时，下载完必须匹配；
+                // 完整性校验：有 sha256 时必须匹配；官网源缺少 sha256 已在上面拒绝；GitHub 源无 digest 时仅接受 https。
                 // 不匹配就删掉并换下一个源（防下载源被篡改 / 文件损坏）。
-                if (!string.IsNullOrWhiteSpace(asset.Sha256) && !VerifySha256(target, asset.Sha256))
+                if (!string.IsNullOrWhiteSpace(asset.Sha256))
+                {
+                    if (!VerifySha256(target, asset.Sha256))
+                    {
+                        try { File.Delete(target); } catch { }
+                        throw new IOException("SHA-256 校验失败，已删除下载的文件");
+                    }
+                }
+                else if (UseOfficial)
                 {
                     try { File.Delete(target); } catch { }
-                    throw new IOException("SHA-256 校验失败，已删除下载的文件");
+                    throw new IOException("更新包缺少 SHA-256 校验值，已拒绝使用");
                 }
 
                 last = null;

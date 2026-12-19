@@ -1135,20 +1135,10 @@ public sealed class VersionService
         {
             try
             {
-                var psi = new ProcessStartInfo("cmd.exe")
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                psi.ArgumentList.Add("/c");
-                psi.ArgumentList.Add("mklink");
-                psi.ArgumentList.Add("/J");
-                psi.ArgumentList.Add(localSaves);
-                psi.ArgumentList.Add(globalSaves);
-                using var process = Process.Start(psi);
-                if (process is not null) await process.WaitForExitAsync(ct).ConfigureAwait(false);
+                // 不再经 cmd.exe mklink（版本名/路径中的 & ^ % 等字符可被 cmd 解释为命令注入）；
+                // 改用 Win32 DeviceIoControl(FSCTL_SET_REPARSE_POINT) 创建 NTFS junction，不经过 shell。
+                if (!JunctionHelper.TryCreate(localSaves, globalSaves))
+                    Log.Warn($"创建版本存档目录链接失败（junction）：{localSaves} -> {globalSaves}");
             }
             catch (Exception ex)
             {
@@ -1941,6 +1931,12 @@ public sealed class VersionService
         if (string.IsNullOrWhiteSpace(id) || id is "." or "..")
             throw new InvalidOperationException("版本名称无效。");
         if (id.Length > 64) id = id[..64];
+        id = id.Trim().TrimEnd('.', ' ');
+        if (id.Length == 0 || id is "." or "..")
+            throw new InvalidOperationException("版本名称无效。");
+        // 防命令/参数注入与路径歧义：版本名会成为目录名并进入启动参数；拒绝 shell 元字符与控制字符。
+        if (id.IndexOfAny(new[] { '&', '|', '<', '>', '^', '%', '!', '(', ')', '"', '\'', '`', '\r', '\n', '\t' }) >= 0)
+            throw new InvalidOperationException("版本名称不能包含 & | < > ^ % ! ( ) 引号等特殊字符。");
         if (id.Equals(source.Id, StringComparison.OrdinalIgnoreCase)) return source;
 
         var dir = Path.Combine(VersionsDirectory, id);

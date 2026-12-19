@@ -1,5 +1,5 @@
-#define MyAppName "MicLauncher"
-#define MyAppVersion "1.1.0-beta"
+﻿#define MyAppName "MicLauncher"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Stars-Twinkle"
 #define MyAppURL "https://github.com/Stars-Twinkle/MicLauncher"
 #define MyAppExeName "MicLauncher.exe"
@@ -24,7 +24,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 OutputDir=Output
-OutputBaseFilename=MicLauncher-Setup-1.1.0-beta-x64
+OutputBaseFilename=MicLauncher-Setup-1.1.0-x64
 SetupIconFile=..\Assets\mic.ico
 UninstallDisplayIcon={app}\Assets\mic.ico
 Compression=lzma2/ultra64
