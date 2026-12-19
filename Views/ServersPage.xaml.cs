@@ -525,33 +525,33 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         SyncButtonText.Text = _state.MlAuth.IsSignedIn ? "同步服务器" : "登录后同步";
     }
 
-    private static SolidColorBrush HexBrush(string hex)
+    /// <summary>弹窗选项说明行：主题强调色圆点（推荐项）+ 标题 + 说明；全部使用 WinUI 主题资源，不使用自定义颜色。</summary>
+    private static UIElement BuildChoiceHint(string title, string desc, bool accent = false)
     {
-        var r = Convert.ToByte(hex.Substring(1, 2), 16);
-        var g = Convert.ToByte(hex.Substring(3, 2), 16);
-        var b = Convert.ToByte(hex.Substring(5, 2), 16);
-        return new SolidColorBrush(ColorHelper.FromArgb(255, r, g, b));
-    }
-
-    /// <summary>弹窗选项说明行：左侧强调色竖条 + 标题 + 说明。</summary>
-    private static UIElement BuildChoiceHint(string title, string desc, string colorHex)
-    {
-        var color = HexBrush(colorHex);
         var row = new Grid { ColumnSpacing = 8 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var bar = new Border
+        var dot = new TextBlock
         {
-            Width = 4,
-            Height = 20,
-            CornerRadius = new CornerRadius(2),
-            Background = color,
+            Text = accent ? "●" : "○",
+            FontSize = 10,
+            Margin = new Thickness(0, 4, 0, 0),
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 3, 0, 0)
+            Foreground = accent
+                ? (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"]
+                : (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         };
-        Grid.SetColumn(bar, 0);
+        Grid.SetColumn(dot, 0);
         var texts = new StackPanel { Spacing = 1 };
-        texts.Children.Add(new TextBlock { Text = title, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = color });
+        texts.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = accent
+                ? (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"]
+                : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"]
+        });
         texts.Children.Add(new TextBlock
         {
             Text = desc,
@@ -561,12 +561,12 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
         Grid.SetColumn(texts, 1);
-        row.Children.Add(bar);
+        row.Children.Add(dot);
         row.Children.Add(texts);
         return row;
     }
 
-    /// <summary>冲突弹窗：云端有本地没有的服务器时，让用户选择 取消 / 覆盖 / 合并（合并=蓝色，覆盖=红色）。</summary>
+    /// <summary>冲突弹窗：云端有本地没有的服务器时，让用户选择 取消 / 覆盖 / 合并（「合并」使用 WinUI 主题强调色）。</summary>
     private async Task<SyncChoice> ShowConflictDialogAsync(List<GameServer> local, List<GameServer> online, ServerSyncService.SyncDiff diff)
     {
         var onlineNames = string.Join("、", diff.OnlineOnly.Take(5).Select(s => "「" + s.Name + "」"));
@@ -588,9 +588,9 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             LineHeight = 20,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
-        panel.Children.Add(BuildChoiceHint("合并", "保留本地全部服务器，并把云端独有的服务器补进来；合并结果同时保存到本地与云端。", "#2B6CF6"));
-        panel.Children.Add(BuildChoiceHint("覆盖", "用云端列表替换本地：本地独有的服务器会被移除且不会上传到云端，可能造成数据丢失（需二次确认）。", "#D93F3A"));
-        panel.Children.Add(BuildChoiceHint("取消", "不修改本地与云端，稍后再同步。", "#8B98A9"));
+        panel.Children.Add(BuildChoiceHint("合并（推荐）", "保留本地全部服务器，并把云端独有的服务器补进来；合并结果同时保存到本地与云端。", true));
+        panel.Children.Add(BuildChoiceHint("覆盖", "用云端列表替换本地：本地独有的服务器会被移除且不会上传到云端，可能造成数据丢失（需二次确认）。", false));
+        panel.Children.Add(BuildChoiceHint("取消", "不修改本地与云端，稍后再同步。", false));
 
         var dialog = new ContentDialog
         {
@@ -600,10 +600,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             PrimaryButtonText = "合并",
             SecondaryButtonText = "覆盖",
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.None,
-            PrimaryButtonStyle = (Style)Application.Current.Resources["BlueChoiceButtonStyle"],
-                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"],
-            SecondaryButtonStyle = (Style)Application.Current.Resources["DangerChoiceButtonStyle"]
+            DefaultButton = ContentDialogButton.Primary
         };
         var result = await dialog.ShowAsync();
         return result switch
@@ -614,7 +611,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         };
     }
 
-    /// <summary>覆盖的二次确认：明确说明数据丢失风险（本地独有服务器将被移除且不会上传云端）。默认按钮为「取消」。</summary>
+    /// <summary>覆盖的二次确认：明确说明数据丢失风险（本地独有服务器将被移除且不会上传云端）；主按钮「确认覆盖」使用 WinUI 主题强调色。</summary>
     private async Task<bool> ShowOverwriteConfirmAsync(int localTotal, int onlineTotal, int localOnlyCount)
     {
         var panel = new StackPanel { Spacing = 8, MinWidth = 440 };
@@ -624,8 +621,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 21,
-            Foreground = HexBrush("#FF8A80")
+            LineHeight = 21
         });
         panel.Children.Add(new TextBlock
         {
@@ -643,9 +639,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Content = panel,
             PrimaryButtonText = "确认覆盖",
             SecondaryButtonText = "取消",
-            DefaultButton = ContentDialogButton.None,
-            PrimaryButtonStyle = (Style)Application.Current.Resources["DangerChoiceButtonStyle"],
-            SecondaryButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"]
+            DefaultButton = ContentDialogButton.Primary
         };
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
@@ -666,9 +660,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
                 },
                 PrimaryButtonText = "去登录",
                 CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.None,
-                PrimaryButtonStyle = (Style)Application.Current.Resources["BlueChoiceButtonStyle"],
-                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"]
+                DefaultButton = ContentDialogButton.Primary
             };
             if (await prompt.ShowAsync() == ContentDialogResult.Primary)
             {
@@ -792,10 +784,8 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Title = "添加服务器",
             Content = panel,
             PrimaryButtonText = "添加",
-            PrimaryButtonStyle = (Style)Application.Current.Resources["BlueChoiceButtonStyle"],
-                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"],
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.None
+            DefaultButton = ContentDialogButton.Primary
         };
         dialog.PrimaryButtonClick += (dialogSender, args) =>
         {
@@ -883,10 +873,8 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Title = "删除服务器",
             Content = $"确定要从列表中删除「{server.Name}」吗？它的 {server.Addresses.Count} 条线路也会一并移除。",
             PrimaryButtonText = "删除",
-            PrimaryButtonStyle = (Style)Application.Current.Resources["DangerChoiceButtonStyle"],
-                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"],
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.None
+            DefaultButton = ContentDialogButton.Primary
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
 
