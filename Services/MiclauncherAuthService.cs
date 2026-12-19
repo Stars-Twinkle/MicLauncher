@@ -20,7 +20,7 @@ public sealed class MiclauncherAuthService
     private const string CookieName = "ml_sess";
 
     /// <summary>auth API 访问密钥（X-ML-Key）：只有 MicLauncher 启动器与 www 后端持有；Base64 存放避免明文散落。</summary>
-    private static readonly string ApiKey = Encoding.UTF8.GetString(Convert.FromBase64String("YmYzZGQ3NzdkMDI4MTJiZmIzZDJjMWYxYmUwZDhhNWIwYzgzMWZkMDM5ZTIzZDBlZmZmNDllM2UyM2Y4Zjc4ZQ=="));
+    internal static readonly string ApiKey = Encoding.UTF8.GetString(Convert.FromBase64String("YmYzZGQ3NzdkMDI4MTJiZmIzZDJjMWYxYmUwZDhhNWIwYzgzMWZkMDM5ZTIzZDBlZmZmNDllM2UyM2Y4Zjc4ZQ=="));
 
     private readonly AppState _state;
 
@@ -435,6 +435,150 @@ public sealed class MiclauncherAuthService
         {
             Log.Warn("保存云端服务器失败（网络）", ex);
             return (false, "网络连接失败，请稍后再试。");
+        }
+    }
+    // ------------------------------------------------------------------ 数字许可证（关联账户）
+    public sealed record LicenseInfoResult(bool Ok, string LicenseHash, string BoundAt, string? Error);
+    public sealed record AttachLicenseResult(bool Ok, string LicenseHash, string BoundAt, string? Error);
+
+    /// <summary>读取当前登录账户关联的许可证哈希（GET /api/license/info.php，需已登录）。</summary>
+    public async Task<LicenseInfoResult> GetLicenseInfoAsync(CancellationToken ct = default)
+    {
+        if (!IsSignedIn) return new LicenseInfoResult(false, "", "", "请先登录 MicLauncher 账号。");
+        var cookie = SecretProtector.Unprotect(_state.Settings.MiclauncherSession);
+        if (string.IsNullOrEmpty(cookie))
+        {
+            ClearLocal();
+            return new LicenseInfoResult(false, "", "", "账号登录已失效，请重新登录。");
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, AuthBaseUrl + "/api/license/info.php");
+            request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
+            request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
+            using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+            var ok = false;
+            var hash = "";
+            var boundAt = "";
+            string? errorCode = null;
+            string? message = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True) ok = true;
+                if (root.TryGetProperty("license_hash", out var hEl) && hEl.ValueKind == JsonValueKind.String) hash = hEl.GetString() ?? "";
+                if (root.TryGetProperty("license_bound_at", out var bEl) && bEl.ValueKind == JsonValueKind.String) boundAt = bEl.GetString() ?? "";
+                if (root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String) errorCode = eEl.GetString();
+                if (root.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String) message = mEl.GetString();
+            }
+            catch (JsonException)
+            {
+            }
+
+            if (response.IsSuccessStatusCode && ok)
+                return new LicenseInfoResult(true, hash, boundAt, null);
+            if ((int)response.StatusCode == 401)
+            {
+                ClearLocal();
+                return new LicenseInfoResult(false, "", "", "账号登录已失效，请重新登录。");
+            }
+            var err = !string.IsNullOrWhiteSpace(message) ? message
+                : errorCode switch
+                {
+                    "unauthorized" => "账号登录已失效，请重新登录。",
+                    "banned" => "该账号已被封禁。",
+                    _ => $"获取账户许可证信息失败（HTTP {(int)response.StatusCode}）。"
+                };
+            return new LicenseInfoResult(false, "", "", err);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("获取账户许可证信息失败（网络）", ex);
+            return new LicenseInfoResult(false, "", "", "网络连接失败，请稍后再试。");
+        }
+    }
+
+    /// <summary>把本机已激活的许可证关联到当前登录账户（POST /api/license/attach.php，需已登录）。</summary>
+    public async Task<AttachLicenseResult> AttachLicenseAsync(string licenseHash, CancellationToken ct = default)
+    {
+        if (!IsSignedIn) return new AttachLicenseResult(false, "", "", "请先登录 MicLauncher 账号。");
+        if (string.IsNullOrWhiteSpace(licenseHash)) return new AttachLicenseResult(false, "", "", "缺少许可证信息，无法关联账户。");
+        var cookie = SecretProtector.Unprotect(_state.Settings.MiclauncherSession);
+        if (string.IsNullOrEmpty(cookie))
+        {
+            ClearLocal();
+            return new AttachLicenseResult(false, "", "", "账号登录已失效，请重新登录。");
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["license_hash"] = licenseHash.Trim()
+            });
+            using var request = new HttpRequestMessage(HttpMethod.Post, AuthBaseUrl + "/api/license/attach.php")
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
+            request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
+            using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+            var ok = false;
+            var hash = "";
+            var boundAt = "";
+            string? errorCode = null;
+            string? message = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True) ok = true;
+                if (root.TryGetProperty("license_hash", out var hEl) && hEl.ValueKind == JsonValueKind.String) hash = hEl.GetString() ?? "";
+                if (root.TryGetProperty("license_bound_at", out var bEl) && bEl.ValueKind == JsonValueKind.String) boundAt = bEl.GetString() ?? "";
+                if (root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String) errorCode = eEl.GetString();
+                if (root.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String) message = mEl.GetString();
+            }
+            catch (JsonException)
+            {
+            }
+
+            if (response.IsSuccessStatusCode && ok)
+                return new AttachLicenseResult(true, string.IsNullOrWhiteSpace(hash) ? licenseHash.Trim() : hash, boundAt, null);
+            if ((int)response.StatusCode == 401)
+            {
+                ClearLocal();
+                return new AttachLicenseResult(false, "", "", "账号登录已失效，请重新登录。");
+            }
+            var err = !string.IsNullOrWhiteSpace(message) ? message
+                : errorCode switch
+                {
+                    "bound_other_account" => "该激活码已关联到其他 MicLauncher 账户，无法关联到当前账户。",
+                    "invalid_license" => "许可证无效，无法关联账户。",
+                    "revoked" => "该许可证已被撤销，无法关联账户。",
+                    "unauthorized" => "账号登录已失效，请重新登录。",
+                    "banned" => "该账号已被封禁。",
+                    _ => $"关联账户失败（HTTP {(int)response.StatusCode}）。"
+                };
+            return new AttachLicenseResult(false, "", "", err);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("关联账户失败（网络）", ex);
+            return new AttachLicenseResult(false, "", "", "网络连接失败，请稍后再试。");
         }
     }
     public void ClearLocal()

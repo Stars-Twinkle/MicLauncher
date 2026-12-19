@@ -67,7 +67,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             UpdateMirrorBox.Text = s.UpdateMirror;
             UpdateMirrorBox.Visibility = updateTag == "Mirror" ? Visibility.Visible : Visibility.Collapsed;
             UpdateChannelCombo.SelectedItem = UpdateChannelCombo.Items.OfType<ComboBoxItem>()
-                .FirstOrDefault(x => (string?)x.Tag == (s.UpdateChannel == "Beta" ? "Beta" : "Latest"));
+                .FirstOrDefault(x => (string?)x.Tag == (s.UpdateChannel is "Beta" or "Priority" ? s.UpdateChannel : "Latest"));
             UpdateStatus.Text = $"当前版本 v{AppInfo.Version}。尚未检查更新。";
 
             HideAfterLaunchToggle.IsOn = s.HideAfterLaunch;
@@ -105,6 +105,16 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         UpdateMirrorBox.Visibility = tag == "Mirror" ? Visibility.Visible : Visibility.Collapsed;
         InstallUpdateButton.Visibility = Visibility.Collapsed;
         _pendingUpdate = null;
+        if (tag != "Official" && _state.Settings.UpdateChannel == "Priority")
+        {
+            // Priority Beta · 抢先版仅官网源提供：切到非官网源时自动回退到 Latest。
+            _state.Settings.UpdateChannel = "Latest";
+            var latestItem = UpdateChannelCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(x => (string?)x.Tag == "Latest");
+            if (latestItem is not null) UpdateChannelCombo.SelectedItem = latestItem;
+            UpdateStatus.Text = $"Priority Beta · 抢先版仅支持官网更新源，已自动切回 Latest 正式版（当前 v{AppInfo.Version}）。";
+            Save("更新源已切换；更新通道已切回 Latest");
+            return;
+        }
         Save("更新源已保存");
     }
 
@@ -119,13 +129,31 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     {
         if (_loading) return;
         var tag = (UpdateChannelCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Latest";
-        _state.Settings.UpdateChannel = tag == "Beta" ? "Beta" : "Latest";
+        var sourceSwitched = false;
+        if (tag == "Priority" && _state.Settings.UpdateSource != "Official")
+        {
+            // Priority Beta · 抢先版仅官网源提供：自动把更新源切回官网。
+            _state.Settings.UpdateSource = "Official";
+            var officialItem = UpdateSourceCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(x => (string?)x.Tag == "Official");
+            if (officialItem is not null) UpdateSourceCombo.SelectedItem = officialItem;
+            UpdateMirrorBox.Visibility = Visibility.Collapsed;
+            sourceSwitched = true;
+        }
+        _state.Settings.UpdateChannel = tag is "Beta" or "Priority" ? tag : "Latest";
         InstallUpdateButton.Visibility = Visibility.Collapsed;
         _pendingUpdate = null;
-        UpdateStatus.Text = tag == "Beta"
-            ? $"已选择 Public Beta / 预发布通道（当前 v{AppInfo.Version}）。点「检查更新」查看预发布版本。"
-            : $"已选择 Latest 正式版通道（当前 v{AppInfo.Version}）。点「检查更新」查看正式版本。";
-        Save(tag == "Beta" ? "更新通道：Public Beta" : "更新通道：Latest");
+        UpdateStatus.Text = tag switch
+        {
+            "Beta" => $"已选择 Public Beta / 预发布通道（当前 v{AppInfo.Version}）。点「检查更新」查看预发布版本。",
+            "Priority" => $"已选择 Priority Beta · 抢先版（仅已激活用户可用，当前 v{AppInfo.Version}）。点「检查更新」查看抢先版。",
+            _ => $"已选择 Latest 正式版通道（当前 v{AppInfo.Version}）。点「检查更新」查看正式版本。"
+        };
+        Save(tag switch
+        {
+            "Beta" => "更新通道：Public Beta",
+            "Priority" => sourceSwitched ? "更新通道：Priority Beta · 抢先版（更新源已切到官网）" : "更新通道：Priority Beta · 抢先版",
+            _ => "更新通道：Latest"
+        });
     }
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
@@ -151,7 +179,9 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         {
             Log.Warn("检查更新失败", ex);
             _pendingUpdate = null;
-            UpdateStatus.Text = "检查更新失败：" + ex.Message;
+            UpdateStatus.Text = ex is InvalidOperationException && ex.Message.StartsWith("Priority Beta", StringComparison.Ordinal)
+                ? ex.Message
+                : "检查更新失败：" + ex.Message;
         }
         finally
         {

@@ -36,6 +36,9 @@ public sealed class AppSettings
     /// <summary>MicLauncher 账号登录会话 cookie（DPAPI 加密后的 ml_sess 值，不是明文）。</summary>
     public string MiclauncherSession { get; set; } = "";
 
+    /// <summary>本机安装实例 ID（激活码一码一机用；首次激活时生成并保存）。</summary>
+    public string LicenseDeviceId { get; set; } = "";
+
     /// <summary>MicLauncher 账号昵称（缓存自 auth API，可为空）。</summary>
     public string MiclauncherDisplayName { get; set; } = "";
 

@@ -115,7 +115,7 @@ public sealed class AppState : INotifyPropertyChanged
         Config.Load();
         Versions = new VersionService(Config, Java);
         Launcher = new LaunchService(Config, Versions, Java, Auth);
-        Updates = new UpdateService(Config);
+        Updates = new UpdateService(Config, this);
 
         Accounts.Clear();
         foreach (var account in Settings.Accounts)

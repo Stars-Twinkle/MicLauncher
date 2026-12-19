@@ -35,6 +35,7 @@ public sealed class UpdateService
     private const string OfficialLatestApi = OfficialSiteUrl + "/api/latest.php";
 
     private readonly ConfigService _config;
+    private readonly AppState? _state;
 
     /// <summary>探测最新 tag 用的客户端：**不跟随重定向**，才能读到 Location。</summary>
     private static readonly HttpClient NoRedirectClient = new(new SocketsHttpHandler
@@ -47,7 +48,11 @@ public sealed class UpdateService
         Timeout = TimeSpan.FromSeconds(40)
     };
 
-    public UpdateService(ConfigService config) => _config = config;
+    public UpdateService(ConfigService config, AppState? state = null)
+    {
+        _config = config;
+        _state = state;
+    }
 
     public string CurrentVersion => AppInfo.Version;
 
@@ -61,6 +66,10 @@ public sealed class UpdateService
     /// <summary>更新通道：false = Latest 正式版；true = Public Beta / 预发布版。</summary>
     private bool UseBeta =>
         string.Equals(_config.Settings.UpdateChannel, "Beta", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>更新通道：Priority Beta · 抢先版（仅官网源、仅已激活用户）。</summary>
+    private bool UsePriority =>
+        string.Equals(_config.Settings.UpdateChannel, "Priority", StringComparison.OrdinalIgnoreCase);
 
     private string MirrorPrefix
     {
@@ -85,6 +94,14 @@ public sealed class UpdateService
     /// </summary>
     public async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
     {
+        // Priority Beta · 抢先版：仅官网源、仅已激活用户；无 GitHub 回退。
+        if (UsePriority)
+        {
+            if (!UseOfficial)
+                throw new InvalidOperationException("Priority Beta · 抢先版仅提供官网更新源，请在「设置 → 更新 → 更新源」选择「官网」。");
+            return await CheckViaOfficialPriorityAsync(ct).ConfigureAwait(false);
+        }
+
         // 官网更新通道：直接查 miclauncher.cn 的 /api/latest.php。
         // 失败时自动回退 GitHub（官方 → 镜像加速）—— 三种来源互为主备。
         if (UseOfficial)
@@ -301,6 +318,112 @@ public sealed class UpdateService
         }
     }
 
+    /// <summary>
+    /// Priority Beta · 抢先版（官网专属，仅已激活用户）：
+    ///  1) 先校验资格：本地 license_hash → api verify；本地缺失/无效且已登录 → auth 取账户哈希 → api verify；
+    ///  2) 通过后请求 latest.php?channel=priority，带 X-ML-Key + X-ML-License；
+    ///  3) 无 GitHub 回退；403/错误按官网返回 message 提示。
+    /// </summary>
+    private async Task<UpdateInfo?> CheckViaOfficialPriorityAsync(CancellationToken ct)
+    {
+        const string gateMessage = "Priority Beta · 抢先版仅向已激活用户开放：请先在「激活」页输入激活码，或登录已关联数字许可证的 MicLauncher 账户。";
+        var state = _state;
+        if (state is null) throw new InvalidOperationException(gateMessage);
+
+        string? licenseHash;
+        try
+        {
+            licenseHash = await LicenseService.ResolvePriorityLicenseAsync(state, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Priority Beta 激活资格校验失败", ex);
+            licenseHash = null;
+        }
+        if (string.IsNullOrWhiteSpace(licenseHash))
+            throw new InvalidOperationException(gateMessage);
+
+        var url = OfficialLatestApi + "?channel=priority";
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.TryAddWithoutValidation("X-ML-Key", MiclauncherAuthService.ApiKey);
+            request.Headers.TryAddWithoutValidation("X-ML-License", licenseHash);
+            using var response = await HttpService.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var (errCode, msg) = ReadOfficialError(body);
+                if (!string.IsNullOrWhiteSpace(msg))
+                    throw new InvalidOperationException(msg);
+                if ((int)response.StatusCode is 401 or 403)
+                    throw new InvalidOperationException("Priority Beta · 抢先版仅向已激活用户开放（当前许可证可能已失效或未关联账户）。请到「激活」页检查激活状态。");
+                throw new InvalidOperationException($"获取 Priority Beta · 抢先版更新失败（HTTP {(int)response.StatusCode}）。");
+            }
+
+            if (string.IsNullOrWhiteSpace(body))
+                throw new InvalidOperationException("官网返回了空响应（Priority Beta · 抢先版）。");
+
+            using (var doc = JsonDocument.Parse(body))
+            {
+                var root = doc.RootElement;
+                if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False)
+                {
+                    var err = root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() ?? "" : "";
+                    var msg = root.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+                    if (string.Equals(err, "no_release", StringComparison.OrdinalIgnoreCase))
+                        return null;
+                    if (!string.IsNullOrWhiteSpace(msg))
+                        throw new InvalidOperationException(msg);
+                    if (err is "priority_login_required" or "priority_license_required")
+                        throw new InvalidOperationException(gateMessage);
+                    throw new InvalidOperationException("检查 Priority Beta · 抢先版更新失败：" + (err.Length > 0 ? err : "未知错误"));
+                }
+            }
+
+            var info = ParseOfficial(body);
+            if (info is null) return null;
+            return IsNewer(info.Version) ? info : null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("官网返回了无法解析的数据（Priority Beta · 抢先版）。", ex);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"检查 Priority Beta 更新失败：{url}", ex);
+            throw new InvalidOperationException("无法连接到官网更新服务器（Priority Beta · 抢先版仅官网提供）。\n" + ex.Message, ex);
+        }
+    }
+
+    private static (string Error, string Message) ReadOfficialError(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var err = root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() ?? "" : "";
+            var msg = root.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+            return (err, msg);
+        }
+        catch (Exception)
+        {
+            return ("", "");
+        }
+    }
     private static UpdateInfo? ParseOfficial(string json)
     {
         using var doc = JsonDocument.Parse(json);
