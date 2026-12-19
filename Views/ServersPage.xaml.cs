@@ -518,14 +518,16 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     // ------------------------------------------------------------------ add / delete server
 
     // ------------------------------------------------------------------ 服务器云同步（账号）
-    private enum SyncChoice { Cancel, Overwrite, Merge }
+    private enum SyncDirection { Cancel, Upload, Download }
+
+    private sealed record SyncDialogChoice(SyncDirection Direction, bool Overwrite);
 
     private void UpdateSyncButton()
     {
         SyncButtonText.Text = _state.MlAuth.IsSignedIn ? "同步服务器" : "登录后同步";
     }
 
-    /// <summary>弹窗选项说明行：主题强调色圆点（推荐项）+ 标题 + 说明；全部使用 WinUI 主题资源，不使用自定义颜色。</summary>
+    /// <summary>弹窗选项说明行：主题圆点 + 标题 + 说明；全部使用 WinUI 主题资源，不使用自定义颜色。</summary>
     private static UIElement BuildChoiceHint(string title, string desc, bool accent = false)
     {
         var row = new Grid { ColumnSpacing = 8 };
@@ -566,58 +568,159 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         return row;
     }
 
-    /// <summary>冲突弹窗：云端有本地没有的服务器时，让用户选择 取消 / 覆盖 / 合并（「合并」使用 WinUI 主题强调色）。</summary>
-    private async Task<SyncChoice> ShowConflictDialogAsync(List<GameServer> local, List<GameServer> online, ServerSyncService.SyncDiff diff)
+    /// <summary>
+    /// 同步弹窗：左右两栏列出本地 / 云端的服务器个数与名字；「覆盖」复选框默认不勾选。
+    ///  - 不勾选（默认合并）：两个方向都做合并（两边取并集，全部保留，最终两边一致）；
+    ///  - 勾选覆盖：显示警告，按所选方向以一侧为准覆盖另一侧（会丢失另一侧独有的服务器；执行前再二次确认）。
+    /// </summary>
+    private async Task<SyncDialogChoice> ShowSyncDialogAsync(List<GameServer> local, List<GameServer> online, ServerSyncService.SyncDiff diff)
     {
-        var onlineNames = string.Join("、", diff.OnlineOnly.Take(5).Select(s => "「" + s.Name + "」"));
-        if (diff.OnlineOnly.Count > 5) onlineNames += $" 等 {diff.OnlineOnly.Count} 个";
+        var onlineIds = new HashSet<string>(online.Select(s => s.Id), StringComparer.OrdinalIgnoreCase);
+        var localIds = new HashSet<string>(local.Select(s => s.Id), StringComparer.OrdinalIgnoreCase);
 
-        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
-        panel.Children.Add(new TextBlock
+        FrameworkElement BuildSideList(string heading, List<GameServer> list, bool isLocal)
         {
-            Text = "云端有本地没有的服务器，请选择处理方式：",
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 13.5,
-            TextWrapping = TextWrapping.Wrap
-        });
-        panel.Children.Add(new TextBlock
+            var side = new StackPanel { Spacing = 3 };
+            side.Children.Add(new TextBlock
+            {
+                Text = $"{heading}（{list.Count} 个）",
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 12.5
+            });
+            if (list.Count == 0)
+            {
+                side.Children.Add(new TextBlock
+                {
+                    Text = "（无）",
+                    FontSize = 12,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                });
+                return side;
+            }
+            var inner = new StackPanel { Spacing = 2 };
+            foreach (var s in list)
+            {
+                var name = string.IsNullOrWhiteSpace(s.Name) ? "（未命名）" : s.Name;
+                if (isLocal && !onlineIds.Contains(s.Id)) name += "  · 仅本地";
+                if (!isLocal && !localIds.Contains(s.Id)) name += "  · 仅云端";
+                inner.Children.Add(new TextBlock
+                {
+                    Text = "• " + name,
+                    FontSize = 12.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"]
+                });
+            }
+            side.Children.Add(new ScrollViewer
+            {
+                Content = inner,
+                MaxHeight = 140,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            });
+            return side;
+        }
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 560 };
+
+        // 左右两栏：本地 | 云端
+        var lists = new Grid { ColumnSpacing = 16 };
+        lists.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        lists.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var leftList = BuildSideList("本地", local, true);
+        var rightList = BuildSideList("云端", online, false);
+        Grid.SetColumn(leftList, 0);
+        Grid.SetColumn(rightList, 1);
+        lists.Children.Add(leftList);
+        lists.Children.Add(rightList);
+        panel.Children.Add(lists);
+
+        if (diff.ChangedSameCount > 0)
         {
-            Text = $"本地 {local.Count} 个 · 云端 {online.Count} 个\n仅本地有 {diff.LocalOnly.Count} 个 · 仅云端有 {diff.OnlineOnly.Count} 个：{onlineNames}",
-            FontSize = 12.5,
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"另有 {diff.ChangedSameCount} 个同名服务器内容本地与云端不同：合并时以本地内容为准并更新到云端；覆盖时以所选方向为准。",
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+        }
+
+        var optionsHost = new StackPanel { Spacing = 8 };
+        void RenderOptions(bool overwriteMode)
+        {
+            optionsHost.Children.Clear();
+            var up = overwriteMode
+                ? (diff.OnlineOnly.Count > 0
+                    ? $"以本地列表为准覆盖云端：把本地 {local.Count} 个服务器上传保存到云端；云端独有的 {diff.OnlineOnly.Count} 个服务器会被移除，可能造成云端数据丢失（需二次确认）。"
+                    : $"以本地列表为准覆盖云端：把本地 {local.Count} 个服务器上传保存到云端。")
+                : "合并模式：保留两边全部服务器，把本地独有的服务器上传补充到云端；云端独有的服务器不会被移除，本地保持不变。";
+            var down = overwriteMode
+                ? (diff.LocalOnly.Count > 0
+                    ? $"以云端列表为准覆盖本地：把云端 {online.Count} 个服务器同步到本地；本地独有的 {diff.LocalOnly.Count} 个服务器会被移除，可能造成本地数据丢失（需二次确认）。"
+                    : $"以云端列表为准覆盖本地：把云端 {online.Count} 个服务器同步到本地。")
+                : "合并模式：保留两边全部服务器，把云端独有的服务器同步补充到本地；本地独有的服务器不会被移除，云端保持不变。";
+            optionsHost.Children.Add(BuildChoiceHint("上传到云端", up, false));
+            optionsHost.Children.Add(BuildChoiceHint("同步至本地", down, false));
+        }
+
+        // 「覆盖」复选框：默认不勾选（= 合并）；勾选后显示警告并改用覆盖逻辑
+        var overwriteBox = new CheckBox
+        {
+            Content = "覆盖（不合并，直接以所选方向覆盖另一侧）",
+            IsChecked = false
+        };
+        var warnText = new TextBlock
+        {
+            Text = "⚠ 覆盖模式：另一侧独有的服务器会被移除，可能造成数据丢失；不勾选则默认合并，两边全部保留。",
+            FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 20,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-        });
-        panel.Children.Add(BuildChoiceHint("合并（推荐）", "保留本地全部服务器，并把云端独有的服务器补进来；合并结果同时保存到本地与云端。", true));
-        panel.Children.Add(BuildChoiceHint("覆盖", "用云端列表替换本地：本地独有的服务器会被移除且不会上传到云端，可能造成数据丢失（需二次确认）。", false));
-        panel.Children.Add(BuildChoiceHint("取消", "不修改本地与云端，稍后再同步。", false));
+            LineHeight = 19,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            Visibility = Visibility.Collapsed
+        };
+        overwriteBox.Checked += (_, _) =>
+        {
+            warnText.Visibility = Visibility.Visible;
+            RenderOptions(true);
+        };
+        overwriteBox.Unchecked += (_, _) =>
+        {
+            warnText.Visibility = Visibility.Collapsed;
+            RenderOptions(false);
+        };
+        RenderOptions(false);
+        panel.Children.Add(overwriteBox);
+        panel.Children.Add(warnText);
+        panel.Children.Add(optionsHost);
 
         var dialog = new ContentDialog
         {
             XamlRoot = _shell.XamlRoot,
-            Title = "同步服务器 · 发现云端有本地没有的服务器",
+            Title = "同步服务器",
             Content = panel,
-            PrimaryButtonText = "合并",
-            SecondaryButtonText = "覆盖",
+            PrimaryButtonText = "上传到云端",
+            SecondaryButtonText = "同步至本地",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary
         };
         var result = await dialog.ShowAsync();
-        return result switch
+        var direction = result switch
         {
-            ContentDialogResult.Primary => SyncChoice.Merge,
-            ContentDialogResult.Secondary => SyncChoice.Overwrite,
-            _ => SyncChoice.Cancel
+            ContentDialogResult.Primary => SyncDirection.Upload,
+            ContentDialogResult.Secondary => SyncDirection.Download,
+            _ => SyncDirection.Cancel
         };
+        return new SyncDialogChoice(direction, overwriteBox.IsChecked == true);
     }
 
-    /// <summary>覆盖的二次确认：明确说明数据丢失风险（本地独有服务器将被移除且不会上传云端）；主按钮「确认覆盖」使用 WinUI 主题强调色。</summary>
-    private async Task<bool> ShowOverwriteConfirmAsync(int localTotal, int onlineTotal, int localOnlyCount)
+    /// <summary>会移除另一侧独有服务器时的二次确认（说明数据丢失风险）；主按钮使用 WinUI 主题强调色。</summary>
+    private async Task<bool> ShowDataLossConfirmAsync(string action, int sourceCount, int targetCount, int removedCount, string removedSide, string alternative)
     {
         var panel = new StackPanel { Spacing = 8, MinWidth = 440 };
         panel.Children.Add(new TextBlock
         {
-            Text = $"⚠ 覆盖会删除本地独有的 {localOnlyCount} 个服务器，且不会上传到云端，可能造成数据丢失且无法找回。",
+            Text = $"⚠ {removedSide}独有的 {removedCount} 个服务器将被移除，且无法找回。",
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             TextWrapping = TextWrapping.Wrap,
@@ -625,19 +728,18 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         });
         panel.Children.Add(new TextBlock
         {
-            Text = $"覆盖后，本地服务器列表将以云端为准：本地 {localTotal} 个 → 云端 {onlineTotal} 个。\n如想保留本地独有的服务器，请取消并改选「合并」。",
+            Text = $"{action}会用{(action == "上传到云端" ? "本地" : "云端")}列表（{sourceCount} 个）覆盖{(action == "上传到云端" ? "云端" : "本地")}（当前 {targetCount} 个）。\n如想保留{removedSide}独有的服务器，请取消并取消勾选「覆盖」后再同步（合并模式会保留两边全部服务器）。",
             FontSize = 12.5,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 20,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
-
         var dialog = new ContentDialog
         {
             XamlRoot = _shell.XamlRoot,
-            Title = "确认覆盖本地服务器？",
+            Title = action == "上传到云端" ? "确认上传到云端？" : "确认同步至本地？",
             Content = panel,
-            PrimaryButtonText = "确认覆盖",
+            PrimaryButtonText = "确认" + action,
             SecondaryButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary
         };
@@ -672,7 +774,6 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         SyncButton.IsEnabled = false;
         try
         {
-            // 1) 拉取云端列表
             var cloud = await _state.MlAuth.GetCloudServersAsync();
             if (!cloud.Ok)
             {
@@ -683,60 +784,79 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             var local = ServerSyncService.Clone(_state.Settings.Servers.Where(s => !s.IsRecommended));
             var diff = ServerSyncService.Diff(local, cloud.Servers);
 
-            // 情况一：云端有本地没有的 → 取消 / 覆盖 / 合并（覆盖需二次确认 + 数据丢失说明）
-            if (diff.HasOnlineOnly)
+            var choice = await ShowSyncDialogAsync(local, cloud.Servers, diff);
+            if (choice.Direction == SyncDirection.Cancel) return;
+
+            // ---------- 默认：合并（只把目标一侧更新为并集；另一侧保持不变） ----------
+            if (!choice.Overwrite)
             {
-                var choice = await ShowConflictDialogAsync(local, cloud.Servers, diff);
-                if (choice == SyncChoice.Cancel) return;
-
-                if (choice == SyncChoice.Overwrite)
+                if (!diff.HasOnlineOnly && !diff.HasLocalChanges)
                 {
-                    var confirmed = await ShowOverwriteConfirmAsync(_state.Settings.Servers.Count, cloud.Servers.Count, diff.LocalOnly.Count);
-                    if (!confirmed) return;
-
-                    _state.Settings.Servers = ServerSyncService.Clone(cloud.Servers);
-                    _state.Settings.RecentServers.RemoveAll(r => !_state.Settings.Servers.Any(s => string.Equals(s.Id, r.ServerId, StringComparison.OrdinalIgnoreCase)));
-                    _state.Config.Save();
-                    _expanded.Clear();
-                    Rebuild();
-                    var removed = diff.LocalOnly.Count > 0 ? $"本地原有的 {diff.LocalOnly.Count} 个服务器已移除。" : "";
-                    await _shell.ShowMessageAsync("已覆盖本地服务器", $"已用云端列表覆盖本地：当前共 {_state.Settings.Servers.Count} 个服务器。{removed}");
+                    await _shell.ShowMessageAsync("无需同步", $"本地与云端一致（共 {local.Count} 个服务器），无需同步。");
                     return;
                 }
-
-                // 合并：保留本地 + 补入云端独有 → 保存本地并上传云端
                 var merged = ServerSyncService.Merge(local, cloud.Servers);
-                var savedMerge = await _state.MlAuth.SaveCloudServersAsync(merged);
-                if (!savedMerge.Ok)
+
+                if (choice.Direction == SyncDirection.Upload)
                 {
-                    await _shell.ShowMessageAsync("合并失败", "合并结果未能保存到云端：" + savedMerge.Error);
+                    // 上传到云端：云端 = 并集（保留云端已有 + 补入本地独有；同名以本地为准）；本地保持不变
+                    var savedMerge = await _state.MlAuth.SaveCloudServersAsync(merged);
+                    if (!savedMerge.Ok)
+                    {
+                        await _shell.ShowMessageAsync("合并失败", "合并结果未能保存到云端：" + savedMerge.Error);
+                        return;
+                    }
+                    var parts = new List<string>();
+                    if (diff.LocalOnly.Count > 0) parts.Add($"补入本地独有 {diff.LocalOnly.Count} 个");
+                    if (diff.ChangedSameCount > 0) parts.Add($"{diff.ChangedSameCount} 个同名服务器以本地内容更新");
+                    var detail = parts.Count > 0 ? string.Join("，", parts) + "；" : "";
+                    await _shell.ShowMessageAsync("已合并并上传到云端", $"云端已合并为 {merged.Count} 个服务器（{detail}云端原有服务器保留）；本地保持不变，共 {local.Count} 个。");
                     return;
                 }
+
+                // 同步至本地：本地 = 并集（保留本地已有 + 补入云端独有；同名保留本地内容）；云端保持不变
                 _state.Settings.Servers = merged;
                 _state.Config.Save();
                 Rebuild();
-                await _shell.ShowMessageAsync("已合并并同步", $"合并完成：保留本地 {local.Count} 个，补充云端独有 {diff.OnlineOnly.Count} 个，共 {merged.Count} 个；已同时保存到本地与云端。");
+                var partsLocal = new List<string>();
+                if (diff.OnlineOnly.Count > 0) partsLocal.Add($"补入云端独有 {diff.OnlineOnly.Count} 个");
+                if (diff.ChangedSameCount > 0) partsLocal.Add($"{diff.ChangedSameCount} 个同名服务器保留本地内容");
+                var detailLocal = partsLocal.Count > 0 ? string.Join("，", partsLocal) + "；" : "";
+                await _shell.ShowMessageAsync("已合并并同步至本地", $"本地已合并为 {merged.Count} 个服务器（{detailLocal}本地原有服务器保留）；云端保持不变，共 {cloud.Servers.Count} 个。");
                 return;
             }
 
-            // 情况二：云端没有本地没有的 → 本地只比线上多（或本地有新增/修改）→ 直接补到线上
-            if (diff.HasLocalChanges)
+            // ---------- 勾选「覆盖」：按所选方向以一侧为准覆盖另一侧 ----------
+            if (choice.Direction == SyncDirection.Upload)
             {
-                var savedPush = await _state.MlAuth.SaveCloudServersAsync(local);
-                if (!savedPush.Ok)
+                if (diff.OnlineOnly.Count > 0)
                 {
-                    await _shell.ShowMessageAsync("同步失败", "本地服务器信息未能上传到云端：" + savedPush.Error);
+                    var ok = await ShowDataLossConfirmAsync("上传到云端", local.Count, cloud.Servers.Count, diff.OnlineOnly.Count, "云端", "同步至本地");
+                    if (!ok) return;
+                }
+                var saved = await _state.MlAuth.SaveCloudServersAsync(local);
+                if (!saved.Ok)
+                {
+                    await _shell.ShowMessageAsync("同步失败", "本地服务器信息未能上传到云端：" + saved.Error);
                     return;
                 }
-                var parts = new List<string>();
-                if (diff.LocalOnly.Count > 0) parts.Add($"新增 {diff.LocalOnly.Count} 个");
-                if (diff.ChangedSameCount > 0) parts.Add($"修改 {diff.ChangedSameCount} 个");
-                await _shell.ShowMessageAsync("已同步到云端", $"本地共有 {local.Count} 个服务器；已将本地{string.Join("、", parts)}补到线上（云端当前共 {local.Count} 个）。");
+                var removed = diff.OnlineOnly.Count > 0 ? $"云端原有的 {diff.OnlineOnly.Count} 个服务器已移除。" : "";
+                await _shell.ShowMessageAsync("已上传到云端", $"已上传本地 {local.Count} 个服务器到云端。{removed}");
                 return;
             }
 
-            // 情况三：本地与云端完全一致
-            await _shell.ShowMessageAsync("无需同步", $"本地与云端一致（共 {local.Count} 个服务器），无需同步。");
+            if (diff.LocalOnly.Count > 0)
+            {
+                var ok = await ShowDataLossConfirmAsync("同步至本地", cloud.Servers.Count, local.Count, diff.LocalOnly.Count, "本地", "上传到云端");
+                if (!ok) return;
+            }
+            _state.Settings.Servers = ServerSyncService.Clone(cloud.Servers);
+            _state.Settings.RecentServers.RemoveAll(r => !_state.Settings.Servers.Any(s => string.Equals(s.Id, r.ServerId, StringComparison.OrdinalIgnoreCase)));
+            _state.Config.Save();
+            _expanded.Clear();
+            Rebuild();
+            var removedLocal = diff.LocalOnly.Count > 0 ? $"本地原有的 {diff.LocalOnly.Count} 个服务器已移除。" : "";
+            await _shell.ShowMessageAsync("已同步至本地", $"已将云端 {_state.Settings.Servers.Count} 个服务器同步到本地。{removedLocal}");
         }
         catch (OperationCanceledException)
         {
