@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Text;
+using MicLauncher.Models;
 using System.Text.Json;
 
 namespace MicLauncher.Services;
@@ -340,6 +341,101 @@ public sealed class MiclauncherAuthService
         }
 
         return new LoginResult(false, "", string.IsNullOrWhiteSpace(error) ? $"Microsoft 账号绑定失败（HTTP {(int)response.StatusCode}）。" : error);
+    }
+    // ------------------------------------------------------------------ 服务器云同步（账号）
+    /// <summary>获取当前账号的云端服务器列表（GET /api/servers.php，需已登录）。</summary>
+    public async Task<ServerSyncService.CloudListResult> GetCloudServersAsync(CancellationToken ct = default)
+    {
+        if (!HasSession) return new ServerSyncService.CloudListResult(false, new List<GameServer>(), "请先登录 MicLauncher 账号。");
+        var cookie = SecretProtector.Unprotect(_state.Settings.MiclauncherSession);
+        if (string.IsNullOrEmpty(cookie))
+        {
+            ClearLocal();
+            return new ServerSyncService.CloudListResult(false, new List<GameServer>(), "账号登录已失效，请重新登录。");
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, AuthBaseUrl + "/api/servers.php");
+            request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
+            request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
+            using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var parse = ServerSyncService.ParseList(body);
+            if (response.IsSuccessStatusCode && parse.Ok)
+                return parse;
+            if ((int)response.StatusCode == 401)
+            {
+                ClearLocal();
+                return new ServerSyncService.CloudListResult(false, new List<GameServer>(), "账号登录已失效，请重新登录。");
+            }
+            return new ServerSyncService.CloudListResult(false, new List<GameServer>(), parse.Error ?? $"获取云端服务器失败（HTTP {(int)response.StatusCode}）。");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("获取云端服务器失败（网络）", ex);
+            return new ServerSyncService.CloudListResult(false, new List<GameServer>(), "网络连接失败，请稍后再试。");
+        }
+    }
+
+    /// <summary>用传入列表整体覆盖云端服务器（POST /api/servers.php，需已登录）。</summary>
+    public async Task<(bool Ok, string Error)> SaveCloudServersAsync(IReadOnlyList<GameServer> servers, CancellationToken ct = default)
+    {
+        if (!HasSession) return (false, "请先登录 MicLauncher 账号。");
+        var cookie = SecretProtector.Unprotect(_state.Settings.MiclauncherSession);
+        if (string.IsNullOrEmpty(cookie))
+        {
+            ClearLocal();
+            return (false, "账号登录已失效，请重新登录。");
+        }
+
+        try
+        {
+            var json = ServerSyncService.BuildSaveJson(servers);
+            using var request = new HttpRequestMessage(HttpMethod.Post, AuthBaseUrl + "/api/servers.php")
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("X-ML-Key", ApiKey);
+            request.Headers.TryAddWithoutValidation("Cookie", CookieName + "=" + cookie);
+            using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+            var ok = false;
+            string? error = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True) ok = true;
+                if (root.TryGetProperty("error", out var e1) && e1.ValueKind == JsonValueKind.String) error = e1.GetString();
+                if (root.TryGetProperty("message", out var e2) && e2.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(error)) error = e2.GetString();
+            }
+            catch (JsonException)
+            {
+            }
+
+            if (ok) return (true, "");
+            if ((int)response.StatusCode == 401)
+            {
+                ClearLocal();
+                error ??= "账号登录已失效，请重新登录。";
+            }
+            return (false, string.IsNullOrWhiteSpace(error) ? $"保存云端服务器失败（HTTP {(int)response.StatusCode}）。" : error);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("保存云端服务器失败（网络）", ex);
+            return (false, "网络连接失败，请稍后再试。");
+        }
     }
     public void ClearLocal()
     {

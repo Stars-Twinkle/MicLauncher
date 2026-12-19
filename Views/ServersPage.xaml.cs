@@ -54,6 +54,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
 
     public async Task OnShownAsync()
     {
+        UpdateSyncButton();
         Rebuild();
         await ServerCatalog.RefreshAsync();
         Rebuild();
@@ -516,6 +517,249 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
 
     // ------------------------------------------------------------------ add / delete server
 
+    // ------------------------------------------------------------------ 服务器云同步（账号）
+    private enum SyncChoice { Cancel, Overwrite, Merge }
+
+    private void UpdateSyncButton()
+    {
+        SyncButtonText.Text = _state.MlAuth.IsSignedIn ? "同步服务器" : "登录后同步";
+    }
+
+    private static SolidColorBrush HexBrush(string hex)
+    {
+        var r = Convert.ToByte(hex.Substring(1, 2), 16);
+        var g = Convert.ToByte(hex.Substring(3, 2), 16);
+        var b = Convert.ToByte(hex.Substring(5, 2), 16);
+        return new SolidColorBrush(ColorHelper.FromArgb(255, r, g, b));
+    }
+
+    /// <summary>弹窗选项说明行：左侧强调色竖条 + 标题 + 说明。</summary>
+    private static UIElement BuildChoiceHint(string title, string desc, string colorHex)
+    {
+        var color = HexBrush(colorHex);
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var bar = new Border
+        {
+            Width = 4,
+            Height = 20,
+            CornerRadius = new CornerRadius(2),
+            Background = color,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 3, 0, 0)
+        };
+        Grid.SetColumn(bar, 0);
+        var texts = new StackPanel { Spacing = 1 };
+        texts.Children.Add(new TextBlock { Text = title, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = color });
+        texts.Children.Add(new TextBlock
+        {
+            Text = desc,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 19,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        Grid.SetColumn(texts, 1);
+        row.Children.Add(bar);
+        row.Children.Add(texts);
+        return row;
+    }
+
+    /// <summary>冲突弹窗：云端有本地没有的服务器时，让用户选择 取消 / 覆盖 / 合并（合并=蓝色，覆盖=红色）。</summary>
+    private async Task<SyncChoice> ShowConflictDialogAsync(List<GameServer> local, List<GameServer> online, ServerSyncService.SyncDiff diff)
+    {
+        var onlineNames = string.Join("、", diff.OnlineOnly.Take(5).Select(s => "「" + s.Name + "」"));
+        if (diff.OnlineOnly.Count > 5) onlineNames += $" 等 {diff.OnlineOnly.Count} 个";
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "云端有本地没有的服务器，请选择处理方式：",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13.5,
+            TextWrapping = TextWrapping.Wrap
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"本地 {local.Count} 个 · 云端 {online.Count} 个\n仅本地有 {diff.LocalOnly.Count} 个 · 仅云端有 {diff.OnlineOnly.Count} 个：{onlineNames}",
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 20,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        panel.Children.Add(BuildChoiceHint("合并", "保留本地全部服务器，并把云端独有的服务器补进来；合并结果同时保存到本地与云端。", "#2B6CF6"));
+        panel.Children.Add(BuildChoiceHint("覆盖", "用云端列表替换本地：本地独有的服务器会被移除且不会上传到云端，可能造成数据丢失（需二次确认）。", "#D93F3A"));
+        panel.Children.Add(BuildChoiceHint("取消", "不修改本地与云端，稍后再同步。", "#8B98A9"));
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "同步服务器 · 发现云端有本地没有的服务器",
+            Content = panel,
+            PrimaryButtonText = "合并",
+            SecondaryButtonText = "覆盖",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.None,
+            PrimaryButtonStyle = (Style)Application.Current.Resources["BlueChoiceButtonStyle"],
+                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"],
+            SecondaryButtonStyle = (Style)Application.Current.Resources["DangerChoiceButtonStyle"]
+        };
+        var result = await dialog.ShowAsync();
+        return result switch
+        {
+            ContentDialogResult.Primary => SyncChoice.Merge,
+            ContentDialogResult.Secondary => SyncChoice.Overwrite,
+            _ => SyncChoice.Cancel
+        };
+    }
+
+    /// <summary>覆盖的二次确认：明确说明数据丢失风险（本地独有服务器将被移除且不会上传云端）。默认按钮为「取消」。</summary>
+    private async Task<bool> ShowOverwriteConfirmAsync(int localTotal, int onlineTotal, int localOnlyCount)
+    {
+        var panel = new StackPanel { Spacing = 8, MinWidth = 440 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"⚠ 覆盖会删除本地独有的 {localOnlyCount} 个服务器，且不会上传到云端，可能造成数据丢失且无法找回。",
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21,
+            Foreground = HexBrush("#FF8A80")
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"覆盖后，本地服务器列表将以云端为准：本地 {localTotal} 个 → 云端 {onlineTotal} 个。\n如想保留本地独有的服务器，请取消并改选「合并」。",
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 20,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "确认覆盖本地服务器？",
+            Content = panel,
+            PrimaryButtonText = "确认覆盖",
+            SecondaryButtonText = "取消",
+            DefaultButton = ContentDialogButton.None,
+            PrimaryButtonStyle = (Style)Application.Current.Resources["DangerChoiceButtonStyle"],
+            SecondaryButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"]
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private async void SyncServers_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_state.MlAuth.IsSignedIn)
+        {
+            var prompt = new ContentDialog
+            {
+                XamlRoot = _shell.XamlRoot,
+                Title = "同步服务器",
+                Content = new TextBlock
+                {
+                    Text = "服务器信息与 MicLauncher 账号绑定。请先登录账号，再回来同步服务器。",
+                    TextWrapping = TextWrapping.Wrap,
+                    LineHeight = 21
+                },
+                PrimaryButtonText = "去登录",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.None,
+                PrimaryButtonStyle = (Style)Application.Current.Resources["BlueChoiceButtonStyle"],
+                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"]
+            };
+            if (await prompt.ShowAsync() == ContentDialogResult.Primary)
+            {
+                await _shell.NavigateToAsync("accounts");
+            }
+            return;
+        }
+
+        SyncButton.IsEnabled = false;
+        try
+        {
+            // 1) 拉取云端列表
+            var cloud = await _state.MlAuth.GetCloudServersAsync();
+            if (!cloud.Ok)
+            {
+                await _shell.ShowMessageAsync("同步服务器失败", cloud.Error ?? "无法获取云端服务器列表。");
+                return;
+            }
+
+            var local = ServerSyncService.Clone(_state.Settings.Servers.Where(s => !s.IsRecommended));
+            var diff = ServerSyncService.Diff(local, cloud.Servers);
+
+            // 情况一：云端有本地没有的 → 取消 / 覆盖 / 合并（覆盖需二次确认 + 数据丢失说明）
+            if (diff.HasOnlineOnly)
+            {
+                var choice = await ShowConflictDialogAsync(local, cloud.Servers, diff);
+                if (choice == SyncChoice.Cancel) return;
+
+                if (choice == SyncChoice.Overwrite)
+                {
+                    var confirmed = await ShowOverwriteConfirmAsync(_state.Settings.Servers.Count, cloud.Servers.Count, diff.LocalOnly.Count);
+                    if (!confirmed) return;
+
+                    _state.Settings.Servers = ServerSyncService.Clone(cloud.Servers);
+                    _state.Settings.RecentServers.RemoveAll(r => !_state.Settings.Servers.Any(s => string.Equals(s.Id, r.ServerId, StringComparison.OrdinalIgnoreCase)));
+                    _state.Config.Save();
+                    _expanded.Clear();
+                    Rebuild();
+                    var removed = diff.LocalOnly.Count > 0 ? $"本地原有的 {diff.LocalOnly.Count} 个服务器已移除。" : "";
+                    await _shell.ShowMessageAsync("已覆盖本地服务器", $"已用云端列表覆盖本地：当前共 {_state.Settings.Servers.Count} 个服务器。{removed}");
+                    return;
+                }
+
+                // 合并：保留本地 + 补入云端独有 → 保存本地并上传云端
+                var merged = ServerSyncService.Merge(local, cloud.Servers);
+                var savedMerge = await _state.MlAuth.SaveCloudServersAsync(merged);
+                if (!savedMerge.Ok)
+                {
+                    await _shell.ShowMessageAsync("合并失败", "合并结果未能保存到云端：" + savedMerge.Error);
+                    return;
+                }
+                _state.Settings.Servers = merged;
+                _state.Config.Save();
+                Rebuild();
+                await _shell.ShowMessageAsync("已合并并同步", $"合并完成：保留本地 {local.Count} 个，补充云端独有 {diff.OnlineOnly.Count} 个，共 {merged.Count} 个；已同时保存到本地与云端。");
+                return;
+            }
+
+            // 情况二：云端没有本地没有的 → 本地只比线上多（或本地有新增/修改）→ 直接补到线上
+            if (diff.HasLocalChanges)
+            {
+                var savedPush = await _state.MlAuth.SaveCloudServersAsync(local);
+                if (!savedPush.Ok)
+                {
+                    await _shell.ShowMessageAsync("同步失败", "本地服务器信息未能上传到云端：" + savedPush.Error);
+                    return;
+                }
+                var parts = new List<string>();
+                if (diff.LocalOnly.Count > 0) parts.Add($"新增 {diff.LocalOnly.Count} 个");
+                if (diff.ChangedSameCount > 0) parts.Add($"修改 {diff.ChangedSameCount} 个");
+                await _shell.ShowMessageAsync("已同步到云端", $"本地共有 {local.Count} 个服务器；已将本地{string.Join("、", parts)}补到线上（云端当前共 {local.Count} 个）。");
+                return;
+            }
+
+            // 情况三：本地与云端完全一致
+            await _shell.ShowMessageAsync("无需同步", $"本地与云端一致（共 {local.Count} 个服务器），无需同步。");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("同步服务器失败", ex);
+            await _shell.ShowMessageAsync("同步服务器失败", ex.Message);
+        }
+        finally
+        {
+            SyncButton.IsEnabled = true;
+            UpdateSyncButton();
+        }
+    }
     private async void AddServer_Click(object sender, RoutedEventArgs e)
     {
         var nameBox = new TextBox { Header = "服务器名称", PlaceholderText = "例如：我的生存服", FontSize = 12.5 };
@@ -548,8 +792,10 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Title = "添加服务器",
             Content = panel,
             PrimaryButtonText = "添加",
+            PrimaryButtonStyle = (Style)Application.Current.Resources["BlueChoiceButtonStyle"],
+                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"],
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary
+            DefaultButton = ContentDialogButton.None
         };
         dialog.PrimaryButtonClick += (dialogSender, args) =>
         {
@@ -637,8 +883,10 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Title = "删除服务器",
             Content = $"确定要从列表中删除「{server.Name}」吗？它的 {server.Addresses.Count} 条线路也会一并移除。",
             PrimaryButtonText = "删除",
+            PrimaryButtonStyle = (Style)Application.Current.Resources["DangerChoiceButtonStyle"],
+                CloseButtonStyle = (Style)Application.Current.Resources["NeutralChoiceButtonStyle"],
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
+            DefaultButton = ContentDialogButton.None
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
 
