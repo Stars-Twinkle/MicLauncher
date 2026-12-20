@@ -39,7 +39,12 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         // 已经有一个实例在跑：直接退出，避免两个进程互相覆盖 config.json。
+        // Debug 构建使用独立锁名：开发时可与已安装的正式版同时运行（各自使用各自的 data 目录），互不干扰。
+#if DEBUG
+        _instanceMutex = new Mutex(true, @"Local\MicLauncher.SingleInstance.Debug", out var createdNew);
+#else
         _instanceMutex = new Mutex(true, @"Local\MicLauncher.SingleInstance", out var createdNew);
+#endif
         if (!createdNew)
         {
             Log.Info("检测到已有实例在运行，本次启动退出。");

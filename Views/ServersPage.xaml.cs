@@ -92,7 +92,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             };
             hint.Child = new TextBlock
             {
-                Text = "还没有添加自己的服务器。点右上角「添加服务器」，可以填名称和多条线路（地址）。",
+                Text = "还没有添加自己的服务器。点右上角「添加服务器」：可逐条填写多条线路（地址 + 可选通道名），也可切换「一键粘贴」；添加后可随时「编辑服务器」，还能用「探查 MOTD」一键填入备注。",
                 FontSize = 11.5, TextWrapping = TextWrapping.Wrap,
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
             };
@@ -279,9 +279,15 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
 
         if (!server.IsRecommended)
         {
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+            var edit = new HyperlinkButton { Content = "编辑服务器", FontSize = 11, Padding = new Thickness(0) };
+            ToolTipService.SetToolTip(edit, "修改名称、线路（地址 / 通道名）与备注");
+            edit.Click += async (_, _) => await ShowServerEditorAsync(server);
+            actions.Children.Add(edit);
             var del = new HyperlinkButton { Content = "删除这个服务器", FontSize = 11, Padding = new Thickness(0) };
             del.Click += async (_, _) => await DeleteServerAsync(server);
-            panel.Children.Add(del);
+            actions.Children.Add(del);
+            panel.Children.Add(actions);
         }
         return panel;
     }
@@ -874,36 +880,300 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     }
     private async void AddServer_Click(object sender, RoutedEventArgs e)
     {
-        var nameBox = new TextBox { Header = "服务器名称", PlaceholderText = "例如：我的生存服", FontSize = 12.5 };
+        await ShowServerEditorAsync(null);
+    }
+
+    /// <summary>
+    /// 添加 / 编辑服务器弹窗（同一套 UI）：
+    ///  · 默认「逐条填写」：每条线路两个输入框——地址（占 2/3）+ 通道名（占 1/3，可选；留空自动命名 通道1/2/3/4…）；
+    ///  · 可切换到「一键粘贴」：每行一条（`地址` / `地址 通道名` / `通道名 | 地址`），未命名条自动填入 通道1/2/3/4…；
+    ///  · 备注输入框右侧「探查 MOTD」：并行探查所有有效线路，选延迟最低且返回了 MOTD 的线路，清洗后填入备注；
+    ///  · existing != null 时为编辑已有自建服务器（保留 Id / 最近游玩记录，保存后重新检测）。
+    /// </summary>
+    private async Task ShowServerEditorAsync(GameServer? existing)
+    {
+        var isEdit = existing is not null;
+        var nameBox = new TextBox
+        {
+            Header = "服务器名称", PlaceholderText = "例如：我的生存服", FontSize = 12.5,
+            Text = existing?.Name ?? ""
+        };
+
+        // ---- 线路输入：逐条填写（行）/ 一键粘贴（多行文本）两种模式，可随时来回切换 ----
+        var rowsHost = new StackPanel { Spacing = 6 };
+        var rowEditors = new List<(TextBox Addr, TextBox Label, Grid Row)>();
+        var addRowButton = new Button
+        {
+            Content = "＋ 添加一条线路", Height = 30, Padding = new Thickness(10, 0, 10, 0),
+            FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Left
+        };
         var addrBox = new TextBox
         {
             Header = "线路地址（每行一条，可多条）",
-            PlaceholderText = "地址 或 地址 线路名，例如：frp-tip.com:46810 南方移动通道",
+            PlaceholderText = "地址 或 地址 通道名，例如：frp-tip.com:46810 南方移动通道",
             FontSize = 12.5, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            MinHeight = 110, MaxHeight = 200
+            MinHeight = 118, MaxHeight = 210, Visibility = Visibility.Collapsed
         };
+        var pasteSwitch = new ToggleSwitch
+        {
+            Header = "输入方式",
+            OffContent = "逐条填写（每条线路：地址 + 通道名，两个输入框）",
+            OnContent = "一键粘贴（每行一条，自动命名 通道1/2/3/4）",
+            IsOn = false
+        };
+        var modeHint = new TextBlock
+        {
+            FontSize = 11, TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        };
+
+        var rowsColumns = new Grid { ColumnSpacing = 8 };
+        rowsColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        rowsColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        rowsColumns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        var colAddr = new TextBlock { Text = "地址（占 2/3）", FontSize = 11, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] };
+        var colLabel = new TextBlock { Text = "通道名（可选，占 1/3）", FontSize = 11, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] };
+        Grid.SetColumn(colLabel, 1);
+        rowsColumns.Children.Add(colAddr);
+        rowsColumns.Children.Add(colLabel);
+        var rowsBlock = new StackPanel { Spacing = 5 };
+        rowsBlock.Children.Add(rowsColumns);
+        rowsBlock.Children.Add(rowsHost);
+        rowsBlock.Children.Add(addRowButton);
+
+        void RefreshModeUi()
+        {
+            var paste = pasteSwitch.IsOn;
+            rowsBlock.Visibility = paste ? Visibility.Collapsed : Visibility.Visible;
+            addrBox.Visibility = paste ? Visibility.Visible : Visibility.Collapsed;
+            modeHint.Text = paste
+                ? "每行一条线路：`地址`、`地址 通道名` 或 `通道名 | 地址` 均可；不写通道名会自动填入 通道1 / 通道2 / 通道3 / 通道4…"
+                : "每条线路两个输入框：左边填地址（占 2/3），右边填通道名（可选，占 1/3）；不写通道名会自动按条目命名 通道1 / 通道2 / 通道3 / 通道4…";
+        }
+
+        void UpdateRemoveButtons()
+        {
+            foreach (var r in rowEditors)
+            {
+                if (r.Row.Children.Count >= 3 && r.Row.Children[2] is Button b)
+                    b.IsEnabled = rowEditors.Count > 1;
+            }
+        }
+
+        void AddRow(string addr = "", string label = "")
+        {
+            var addrTb = new TextBox { PlaceholderText = "地址，如 frp-tip.com:46810", FontSize = 12.5, Text = addr };
+            var labelTb = new TextBox { PlaceholderText = "通道名（可留空）", FontSize = 12.5, Text = label };
+            var remove = new Button
+            {
+                Content = "✕", Width = 28, Height = 32, Padding = new Thickness(0), FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTipService.SetToolTip(remove, "移除这条线路");
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            row.Children.Add(addrTb);
+            Grid.SetColumn(labelTb, 1);
+            row.Children.Add(labelTb);
+            Grid.SetColumn(remove, 2);
+            row.Children.Add(remove);
+            rowEditors.Add((addrTb, labelTb, row));
+            rowsHost.Children.Add(row);
+            remove.Click += (_, _) =>
+            {
+                if (rowEditors.Count <= 1) return;
+                rowEditors.RemoveAll(x => ReferenceEquals(x.Row, row));
+                rowsHost.Children.Remove(row);
+                UpdateRemoveButtons();
+            };
+            UpdateRemoveButtons();
+        }
+
+        // 初始行：编辑时按已有线路逐条填入；新增时先给一行空白。
+        if (isEdit && existing!.Addresses.Count > 0)
+        {
+            foreach (var a in existing.Addresses) AddRow(a.DisplayAddress, a.Label ?? "");
+        }
+        else
+        {
+            AddRow();
+        }
+        addRowButton.Click += (_, _) => AddRow();
+
+        // 切换模式时在「行」与「粘贴文本」之间转换，尽量保留已输入内容。
+        pasteSwitch.Toggled += (_, _) =>
+        {
+            if (pasteSwitch.IsOn)
+            {
+                // 行 → 粘贴文本：有通道名的写成「地址 通道名」，留空名的只写地址。
+                var lines = new List<string>();
+                foreach (var (a, l, _) in rowEditors)
+                {
+                    var addr = a.Text.Trim();
+                    var label = l.Text.Trim();
+                    if (addr.Length == 0) continue;
+                    lines.Add(label.Length > 0 ? addr + " " + label : addr);
+                }
+                addrBox.Text = string.Join("\r\n", lines);
+            }
+            else
+            {
+                // 粘贴文本 → 行：逐行宽容解析；无法识别的行原样放进地址框让用户修改。
+                // 粘贴框为空时保留原先行内容（用户可能只是误切了模式）。
+                var text = addrBox.Text;
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    rowsHost.Children.Clear();
+                    rowEditors.Clear();
+                    foreach (var raw in text!.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var line = raw.Trim();
+                        if (line.Length == 0) continue;
+                        if (TrySplitPastedLine(line, out var addrText, out var label) && ServerAddress.TryParse(addrText, out var parsed))
+                            AddRow(parsed.DisplayAddress, label);
+                        else
+                            AddRow(line, "");
+                    }
+                    if (rowEditors.Count == 0) AddRow();
+                }
+            }
+            RefreshModeUi();
+        };
+
+        // ---- 备注 + 右侧「探查 MOTD」按钮 ----
         var noteBox = new TextBox
         {
-            Header = "备注（可选）", PlaceholderText = "例如：Java 群组服，群昵称改为 MC 用户名", FontSize = 12.5
+            Header = "备注（可选）", PlaceholderText = "例如：Java 群组服，群昵称改为 MC 用户名", FontSize = 12.5,
+            Text = existing?.Note ?? ""
+        };
+        var probeButton = new Button
+        {
+            Content = "探查 MOTD", Height = 32, Padding = new Thickness(12, 0, 12, 0), FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        ToolTipService.SetToolTip(probeButton, "并行探查各条线路，读取服务器 MOTD（取延迟最低且返回 MOTD 的线路）并填入备注");
+        var noteRow = new Grid { ColumnSpacing = 8 };
+        noteRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        noteRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        noteRow.Children.Add(noteBox);
+        Grid.SetColumn(probeButton, 1);
+        noteRow.Children.Add(probeButton);
+        var probeStatus = new TextBlock
+        {
+            FontSize = 11, TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         };
         var errorText = new TextBlock
         {
             FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed,
             Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD))
         };
-        var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
+
+        // 取当前输入里的全部有效线路（用于并行探查 MOTD；「逐条填写」与「一键粘贴」两种模式都支持多条）。
+        List<ServerAddress> AddressesForProbe()
+        {
+            var list = new List<ServerAddress>();
+            if (pasteSwitch.IsOn)
+            {
+                foreach (var raw in (addrBox.Text ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var line = raw.Trim();
+                    if (line.Length == 0) continue;
+                    if (TrySplitPastedLine(line, out var at, out _) && ServerAddress.TryParse(at, out var pa)) list.Add(pa);
+                }
+            }
+            else
+            {
+                foreach (var (a, _, _) in rowEditors)
+                {
+                    var t = a.Text.Trim();
+                    if (t.Length == 0) continue;
+                    if (ServerAddress.TryParse(t, out var ra)) list.Add(ra);
+                }
+            }
+            return list.GroupBy(x => x.DisplayAddress, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+        }
+
+        probeButton.Click += async (_, _) =>
+        {
+            errorText.Visibility = Visibility.Collapsed;
+            var targets = AddressesForProbe();
+            if (targets.Count == 0)
+            {
+                probeStatus.Text = "请先填写至少一条有效的线路地址，再探查 MOTD。";
+                probeStatus.Visibility = Visibility.Visible;
+                return;
+            }
+            probeButton.IsEnabled = false;
+            probeStatus.Visibility = Visibility.Visible;
+            probeStatus.Text = targets.Count == 1
+                ? $"正在连接 {targets[0].DisplayAddress} 读取 MOTD…"
+                : $"正在并行探查 {targets.Count} 条线路的 MOTD…";
+            try
+            {
+                // 多条线路并行探测（每条 2.5 秒超时）；优先使用「可达且返回了 MOTD」中延迟最低的线路。
+                var probed = await Task.WhenAll(targets.Select(async a =>
+                {
+                    var rr = await ServerPingService.PingAsync(a);
+                    return (Addr: a, Result: rr, Motd: CleanMotd(rr.Motd));
+                }));
+                var reachable = probed.Where(x => x.Result.Reachable).ToList();
+                var usable = reachable.Where(x => x.Motd.Length > 0).OrderBy(x => x.Result.LatencyMs).ToList();
+                if (usable.Count > 0)
+                {
+                    var best = usable[0];
+                    noteBox.Text = best.Motd;
+                    var bestLabel = best.Addr.DisplayLabel;
+                    var bestSource = string.Equals(bestLabel, best.Addr.DisplayAddress, StringComparison.OrdinalIgnoreCase)
+                        ? bestLabel
+                        : $"{bestLabel}（{best.Addr.DisplayAddress}）";
+                    probeStatus.Text = targets.Count == 1
+                        ? $"已填入 MOTD（来自 {best.Addr.DisplayAddress}，{best.Result.LatencyMs} ms）"
+                        : $"已填入 MOTD（来自最优线路 {bestSource}，{best.Result.LatencyMs} ms；{reachable.Count}/{targets.Count} 条可达）";
+                    return;
+                }
+                if (reachable.Count > 0)
+                {
+                    probeStatus.Text = $"已连接 {reachable.Count}/{targets.Count} 条线路，但服务器都没有返回可用的 MOTD。";
+                    return;
+                }
+                var firstErr = probed.Select(x => x.Result.Error).FirstOrDefault(e => !string.IsNullOrWhiteSpace(e)) ?? "服务器未响应";
+                probeStatus.Text = targets.Count == 1
+                    ? "探查失败：" + firstErr
+                    : $"探查失败：{targets.Count} 条线路均不可达（{firstErr}）。";
+            }
+            catch (Exception ex)
+            {
+                probeStatus.Text = "探查失败：" + ex.Message;
+            }
+            finally
+            {
+                probeButton.IsEnabled = true;
+            }
+        };
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 480 };
         panel.Children.Add(nameBox);
+        panel.Children.Add(pasteSwitch);
+        panel.Children.Add(modeHint);
+        panel.Children.Add(rowsBlock);
         panel.Children.Add(addrBox);
-        panel.Children.Add(noteBox);
+        panel.Children.Add(noteRow);
+        panel.Children.Add(probeStatus);
         panel.Children.Add(errorText);
+        RefreshModeUi();
 
         GameServer? added = null;
+        GameServer? edited = null;
         var dialog = new ContentDialog
         {
             XamlRoot = _shell.XamlRoot,
-            Title = "添加服务器",
+            Title = isEdit ? "编辑服务器" : "添加服务器",
             Content = panel,
-            PrimaryButtonText = "添加",
+            PrimaryButtonText = isEdit ? "保存" : "添加",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary
         };
@@ -919,7 +1189,37 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
                 errorText.Visibility = Visibility.Visible;
                 return;
             }
-            var addresses = ParseAddressLines(addrBox.Text, out var error);
+
+            List<ServerAddress> addresses;
+            string error;
+            if (pasteSwitch.IsOn)
+            {
+                addresses = ParseAddressLines(addrBox.Text, out error);
+            }
+            else
+            {
+                addresses = new List<ServerAddress>();
+                error = "";
+                var idx = 0;
+                foreach (var (a, l, _) in rowEditors)
+                {
+                    idx++;
+                    var addrText = a.Text.Trim();
+                    var label = l.Text.Trim();
+                    if (addrText.Length == 0)
+                    {
+                        if (label.Length > 0) { error = $"第 {idx} 条线路缺少地址（只填了通道名「{label}」）。"; break; }
+                        continue;
+                    }
+                    if (!ServerAddress.TryParse(addrText, out var addr))
+                    {
+                        error = $"第 {idx} 条线路地址格式不对：「{addrText}」（示例：frp-tip.com:46810）";
+                        break;
+                    }
+                    addr.Label = label;
+                    addresses.Add(addr);
+                }
+            }
             if (addresses.Count == 0)
             {
                 args.Cancel = true;
@@ -927,54 +1227,104 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
                 errorText.Visibility = Visibility.Visible;
                 return;
             }
-            added = new GameServer { Name = name, Note = noteBox.Text.Trim(), Addresses = addresses };
-            _state.Settings.Servers.Add(added);
+            // 没写通道名：按条目自动命名 通道1 / 通道2 / 通道3 / 通道4 …
+            for (var i = 0; i < addresses.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(addresses[i].Label))
+                    addresses[i].Label = "通道" + (i + 1);
+            }
+            if (existing is null)
+            {
+                added = new GameServer { Name = name, Note = noteBox.Text.Trim(), Addresses = addresses };
+                _state.Settings.Servers.Add(added);
+                _expanded.Add(added.Id);
+            }
+            else
+            {
+                existing.Name = name;
+                existing.Note = noteBox.Text.Trim();
+                existing.Addresses = addresses;
+                edited = existing;
+                _expanded.Add(existing.Id);
+                // 最近游玩记录里保存的是名称快照：名称/通道标签变了同步更新。
+                foreach (var rec in _state.Settings.RecentServers.Where(r => string.Equals(r.ServerId, existing.Id, StringComparison.OrdinalIgnoreCase)))
+                {
+                    rec.Name = name;
+                    var matched = addresses.FirstOrDefault(a => string.Equals(a.ConnectAddress, rec.ConnectAddress, StringComparison.OrdinalIgnoreCase));
+                    if (matched is not null) rec.AddressLabel = matched.DisplayLabel;
+                }
+            }
             _state.Config.Save();
-            _expanded.Add(added.Id);
         };
         await dialog.ShowAsync();
         Rebuild();
-        if (added is not null) await DetectOneAsync(added);
+        if (added is not null)
+        {
+            await DetectOneAsync(added);
+        }
+        else if (edited is not null)
+        {
+            _results.Remove(edited.Id);
+            await DetectOneAsync(edited);
+        }
+    }
+
+    /// <summary>清理探查到的 MOTD：去掉 § 格式代码、合并换行/空白、限制长度，适合填入备注。</summary>
+    private static string CleanMotd(string? motd)
+    {
+        var s = motd ?? "";
+        s = System.Text.RegularExpressions.Regex.Replace(s, "§[0-9A-Fa-fK-ORk-or]", "");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\s*\r?\n\s*", " / ");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"[ \t]+", " ");
+        s = s.Trim();
+        if (s.Length > 200) s = s[..200] + "…";
+        return s;
+    }
+
+    /// <summary>把「一键粘贴」的一行拆成地址文本 + 通道名（宽容：无法拆分时地址文本=整行）。</summary>
+    private static bool TrySplitPastedLine(string line, out string addressText, out string label)
+    {
+        addressText = "";
+        label = "";
+        var t = (line ?? "").Trim();
+        if (t.Length == 0) return false;
+
+        var bar = t.IndexOf('|');
+        if (bar > 0)
+        {
+            label = t[..bar].Trim();
+            addressText = t[(bar + 1)..].Trim();
+            return ServerAddress.TryParse(addressText, out _);
+        }
+        var parts = t.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2 && ServerAddress.TryParse(parts[^1], out _))
+        {
+            addressText = parts[^1];
+            label = string.Join(" ", parts.Take(parts.Length - 1));
+            return true;
+        }
+        if (parts.Length >= 2 && ServerAddress.TryParse(parts[0], out _))
+        {
+            addressText = parts[0];
+            label = string.Join(" ", parts.Skip(1));
+            return true;
+        }
+        addressText = t;
+        label = "";
+        return ServerAddress.TryParse(t, out _);
     }
 
     private static List<ServerAddress> ParseAddressLines(string text, out string error)
     {
         error = "";
         var list = new List<ServerAddress>();
-        foreach (var rawLine in (text ?? "").Split('\n'))
+        // 注意：WinUI TextBox 的多行文本在运行时用 '\r' 分隔（不是 '\n'）；必须同时按 '\r' 与 '\n' 切分，
+        // 否则一键粘贴多行会被当成一整条地址而误报「地址格式不对」。
+        foreach (var rawLine in (text ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
         {
             var line = rawLine.Trim();
             if (line.Length == 0) continue;
-
-            string label;
-            string addressText;
-            var bar = line.IndexOf('|');
-            if (bar > 0)
-            {
-                label = line[..bar].Trim();
-                addressText = line[(bar + 1)..].Trim();
-            }
-            else
-            {
-                var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 2 && ServerAddress.TryParse(parts[^1], out _))
-                {
-                    addressText = parts[^1];
-                    label = string.Join(" ", parts.Take(parts.Length - 1));
-                }
-                else if (parts.Length >= 2 && ServerAddress.TryParse(parts[0], out _))
-                {
-                    addressText = parts[0];
-                    label = string.Join(" ", parts.Skip(1));
-                }
-                else
-                {
-                    addressText = line;
-                    label = "";
-                }
-            }
-
-            if (!ServerAddress.TryParse(addressText, out var addr))
+            if (!TrySplitPastedLine(line, out var addressText, out var label) || !ServerAddress.TryParse(addressText, out var addr))
             {
                 error = $"地址格式不对：「{line}」（示例：frp-tip.com:46810 或 frp-tip.com:46810 南方移动通道）";
                 return new List<ServerAddress>();
