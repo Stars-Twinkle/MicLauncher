@@ -24,7 +24,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private ClientIdProfile? _currentProfile;
     private SettingsSection _section = SettingsSection.Root;
 
-    private enum SettingsSection { Root, Game, Download, Update, MsLogin, Behavior, About }
+    private enum SettingsSection { Root, Game, Download, Update, MsLogin, Behavior, Appearance, About }
 
     public SettingsPage()
     {
@@ -35,9 +35,28 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
 
     public Task OnShownAsync()
     {
+        // 主题色变更后重建页面时，恢复到之前所在的设置子页（通常是「外观」）。
+        var keepTag = _shell.PendingSettingsSectionTag;
+        _shell.PendingSettingsSectionTag = "";
+        if (keepTag != "" && _section == SettingsSection.Root)
+        {
+            _section = keepTag switch
+            {
+                "game" => SettingsSection.Game,
+                "download" => SettingsSection.Download,
+                "update" => SettingsSection.Update,
+                "mslogin" => SettingsSection.MsLogin,
+                "behavior" => SettingsSection.Behavior,
+                "appearance" => SettingsSection.Appearance,
+                "about" => SettingsSection.About,
+                _ => SettingsSection.Root
+            };
+        }
         ApplySectionVisibility();
         BuildBreadcrumb();
         LoadValues();
+        ApplyThemeGateUi();
+        _ = RefreshThemeGateAsync();
         // 重新进入设置页时若正停在「关于」，刷新鸣谢（有 60 秒缓存，不会每次都请求）。
         if (_section == SettingsSection.About) _ = LoadCreditsAsync(force: false);
         return Task.CompletedTask;
@@ -98,6 +117,106 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         SaveStatus.Text = message + "  ·  " + DateTime.Now.ToString("HH:mm:ss");
     }
 
+    // ---------------- 外观：主题色（仅已激活用户可用） ----------------
+    // 未激活：根列表「外观」卡片置灰、副标题「主题色 · 激活后可用」，不可进入；即使直接进入分区，控件也全部禁用。
+    // 激活：许可证服务端校验有效 → 用许可证哈希解密服务端下发的加密主题包 → 解锁调色板，入口亮起可用。
+    private bool _themeRefreshing;
+    private bool _themeUiUpdating;
+
+    /// <summary>按主题色解锁状态刷新「外观」入口与分区（未解锁 = 置灰不可用）。</summary>
+    private void ApplyThemeGateUi()
+    {
+        var unlocked = ThemeService.IsUnlocked;
+        _themeUiUpdating = true;
+        try
+        {
+            RootAppearanceButton.IsEnabled = unlocked;
+            RootAppearanceButton.Opacity = unlocked ? 1.0 : 0.45;
+            AppearanceRootDesc.Text = unlocked ? "主题色（仅更改启动器）" : "主题色 · 激活后可用";
+            ToolTipService.SetToolTip(RootAppearanceButton, unlocked
+                ? "设置主题色"
+                : "激活后可用");
+
+            AccentCombo.Items.Clear();
+            var options = ThemeService.Options;
+            var currentKey = ThemeService.CurrentKey;
+            ComboBoxItem? selected = null;
+            foreach (var opt in options)
+            {
+                var item = new ComboBoxItem { Content = unlocked ? opt.Name : "激活后可用", Tag = opt.Key };
+                AccentCombo.Items.Add(item);
+                if (string.Equals(opt.Key, currentKey, StringComparison.OrdinalIgnoreCase)) selected = item;
+            }
+            AccentCombo.SelectedItem = selected ?? (AccentCombo.Items.Count > 0 ? AccentCombo.Items[0] : null);
+            AccentCombo.IsEnabled = unlocked;
+            AppearancePreviewCard.Opacity = unlocked ? 1.0 : 0.45;
+            AppearancePreviewCard.IsHitTestVisible = unlocked;
+            AppearanceDesc.Text = unlocked
+                ? "仅更改 MicLauncher 的强调色，不会影响 Windows 主题或系统强调色。"
+                : "激活后可用：请先激活数字许可证。";
+            AppearanceHint.Text = unlocked
+                ? "主题色仅对 MicLauncher 生效；不会更改 Windows 主题或系统强调色。"
+                : "该功能仅向已激活用户开放。";
+        }
+        finally
+        {
+            _themeUiUpdating = false;
+        }
+    }
+
+    /// <summary>进入设置页时刷新许可证状态并同步主题色解锁；解锁状态变化时重建设置页（应用/收回主题色）。</summary>
+    private async Task RefreshThemeGateAsync()
+    {
+        if (_themeRefreshing) return;
+        _themeRefreshing = true;
+        try
+        {
+            var wasUnlocked = ThemeService.IsUnlocked;
+            var nowUnlocked = await _shell.SyncThemeWithLicenseAsync();
+            _themeRefreshing = false;
+            if (nowUnlocked != wasUnlocked)
+            {
+                var keep = _section == SettingsSection.Appearance ? "appearance" : "";
+                await _shell.ReloadAfterThemeChangeAsync(keep);
+                return;
+            }
+            ApplyThemeGateUi();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("刷新主题色激活状态失败", ex);
+            _themeRefreshing = false;
+            ApplyThemeGateUi();
+        }
+    }
+
+    private void AccentCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || _themeUiUpdating) return;
+        if (AccentCombo.SelectedItem is not ComboBoxItem item) return;
+        if (!ThemeService.IsUnlocked)
+        {
+            // 未激活：任何尝试选择都会被拒绝并恢复为「跟随系统」。
+            ApplyThemeGateUi();
+            return;
+        }
+        var key = (string?)item.Tag ?? "System";
+        if (!ThemeService.TrySelect(key, out var error))
+        {
+            SaveStatus.Text = error;
+            ApplyThemeGateUi();
+            return;
+        }
+        Save("主题色已更新");
+        // 资源变化后重建设置页（回到「外观」子页），确保预览与其它页面都用新主题色重新绘制。
+        _ = ReloadForThemeChangeAsync("appearance");
+    }
+
+    private async Task ReloadForThemeChangeAsync(string sectionTag)
+    {
+        await Task.Yield();
+        await _shell.ReloadAfterThemeChangeAsync(sectionTag);
+    }
     // ---------------- 更新 ----------------
     private UpdateInfo? _pendingUpdate;
 
@@ -606,6 +725,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             "update" => SettingsSection.Update,
             "mslogin" => SettingsSection.MsLogin,
             "behavior" => SettingsSection.Behavior,
+            "appearance" => SettingsSection.Appearance,
             "about" => SettingsSection.About,
             _ => SettingsSection.Root
         };
@@ -635,6 +755,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         SettingsSection.Update => UpdateSection,
         SettingsSection.MsLogin => MsLoginSection,
         SettingsSection.Behavior => BehaviorSection,
+        SettingsSection.Appearance => AppearanceSection,
         SettingsSection.About => AboutSection,
         _ => SettingsRootView
     };
@@ -648,6 +769,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         UpdateSection.Visibility = _section == SettingsSection.Update ? Visibility.Visible : Visibility.Collapsed;
         MsLoginSection.Visibility = _section == SettingsSection.MsLogin ? Visibility.Visible : Visibility.Collapsed;
         BehaviorSection.Visibility = _section == SettingsSection.Behavior ? Visibility.Visible : Visibility.Collapsed;
+        AppearanceSection.Visibility = _section == SettingsSection.Appearance ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = _section == SettingsSection.About ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -665,6 +787,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             SettingsSection.Update => "更新",
             SettingsSection.MsLogin => "Microsoft 登录",
             SettingsSection.Behavior => "行为",
+            SettingsSection.Appearance => "外观",
             SettingsSection.About => "关于",
             _ => ""
         };

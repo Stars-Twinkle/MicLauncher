@@ -23,7 +23,14 @@ public sealed class AppSettings
     public string UpdateChannel { get; set; } = "Latest";
     public string MsaClientId { get; set; } = "";
     public string MsaProfile { get; set; } = "mic";
-    public string Accent { get; set; } = "Green";
+    /// <summary>
+    /// 主题色选择：DPAPI 加密后的选项 key（仅已激活用户可用；旧明文字段 Accent 已废弃，不再读取）。
+    /// 自定义调色板的名称/色值不在客户端代码里，需用有效许可证哈希解密服务端下发的加密主题包。
+    /// </summary>
+    public string AccentProtected { get; set; } = "";
+
+    /// <summary>服务端下发的加密主题包缓存（AES-256-GCM；离开有效许可证哈希无法解密）。</summary>
+    public string ThemeVaultCache { get; set; } = "";
     public string JvmArguments { get; set; } = "";
     public bool HideAfterLaunch { get; set; } = true;
     public bool ShowSnapshots { get; set; } = false;

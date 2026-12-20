@@ -39,6 +39,8 @@ public sealed partial class MainWindow : Window, IDialogService
         ConfigureWindow();
         RootGrid.ActualThemeChanged += (_, _) =>
         {
+            ThemeService.ReapplyForThemeChange();
+            DispatcherQueue.TryEnqueue(UpdateNavSelectionIndicator);
             TryEnableMica();
             UpdateTitleBarTheme();
         };
@@ -152,7 +154,7 @@ public sealed partial class MainWindow : Window, IDialogService
         }
     }
 
-    private bool IsLightTheme =>
+    public bool IsLightTheme =>
         RootGrid.ActualTheme == ElementTheme.Light ||
         (RootGrid.ActualTheme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Light);
 
@@ -196,6 +198,39 @@ public sealed partial class MainWindow : Window, IDialogService
             : ColorHelper.FromArgb(0x2A, 0xFF, 0xFF, 0xFF);
     }
 
+    /// <summary>
+    /// 重新着色左侧导航选中指示条：NavigationView 项的 SelectionIndicator 矩形在窗口创建时缓存了系统强调色画刷，
+    /// 替换 App 主题资源后不会自动刷新（表现为图标/背景已变色但左侧竖条仍是系统蓝）。主题色变更或切换选中项后统一刷新。
+    /// </summary>
+    private void UpdateNavSelectionIndicator()
+    {
+        try
+        {
+            if (!Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out var b) || b is not Brush brush)
+                return;
+            foreach (var rect in FindVisualChildren<Microsoft.UI.Xaml.Shapes.Rectangle>(NavView))
+            {
+                if (string.Equals(rect.Name, "SelectionIndicator", StringComparison.Ordinal))
+                    rect.Fill = brush;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("刷新导航选中指示条颜色失败", ex);
+        }
+    }
+
+    private static IEnumerable<T> FindVisualChildren<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T t) yield return t;
+            foreach (var d in FindVisualChildren<T>(child)) yield return d;
+        }
+    }
+
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         UpdatePaneAccount();
@@ -219,6 +254,73 @@ public sealed partial class MainWindow : Window, IDialogService
         UpdateTitleBarTheme();
         UpdatePaneAccount();
         await NavigateAsync("home");
+        // 许可证服务端校验 → 同步主题色解锁状态（仅已激活用户可解锁/应用主题色；失效则置灰并用系统强调色）。
+        _ = SyncThemeAtStartupAsync();
+    }
+
+    /// <summary>设置页重建后要恢复的子页 tag（仅主题色变更重建页面时使用；普通导航为空）。</summary>
+    public string PendingSettingsSectionTag { get; set; } = "";
+
+    /// <summary>
+    /// 刷新许可证状态并同步主题色：有效 → 解锁（解密服务端加密主题包并应用已保存主题色）；
+    /// 未激活 / 已撤销 / 已替换 / 已解绑失效 → 锁定（强制系统强调色，设置页「外观」置灰）。
+    /// </summary>
+    public async Task<bool> SyncThemeWithLicenseAsync()
+    {
+        try
+        {
+            var res = await LicenseService.RefreshAsync(_state);
+            string? hash = res.Status != LicenseStatus.NotActivated && res.Local is not null
+                ? res.Local.LicenseHash
+                : null;
+            return await ThemeService.SyncAsync(hash);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("同步主题色激活状态失败", ex);
+            ThemeService.Lock();
+            return false;
+        }
+    }
+
+    private async Task SyncThemeAtStartupAsync()
+    {
+        try
+        {
+            var before = ThemeService.IsUnlocked;
+            var now = await SyncThemeWithLicenseAsync();
+            if (now != before)
+            {
+                // 主题色状态变化（首次解锁 / 失效锁定）：重建当前页与缓存，确保用新强调色绘制。
+                DispatcherQueue.TryEnqueue(async () => await ReloadAfterThemeChangeAsync(""));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("启动时同步主题色失败", ex);
+        }
+    }
+
+    /// <summary>
+    /// 主题色变更后重建页面：清空页面缓存并重新创建当前页（设置页会按 keepSettingsSectionTag 回到「外观」子页）。
+    /// 这样新创建的所有控件都会按新主题色资源绘制。
+    /// </summary>
+    public async Task ReloadAfterThemeChangeAsync(string keepSettingsSectionTag = "")
+    {
+        if (!_ready) return;
+        try
+        {
+            var key = _currentKey;
+            PendingSettingsSectionTag = key == "settings" ? (keepSettingsSectionTag ?? "") : "";
+            _pages.Clear();
+            ContentFrame.Content = null;
+            await NavigateAsync(key);
+            UpdateNavSelectionIndicator();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("主题色变更后重建页面失败", ex);
+        }
     }
 
     private void State_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -398,6 +500,7 @@ public sealed partial class MainWindow : Window, IDialogService
                 if (item.Tag as string == key)
                 {
                     NavView.SelectedItem = item;
+                    DispatcherQueue.TryEnqueue(UpdateNavSelectionIndicator);
                     return;
                 }
             }

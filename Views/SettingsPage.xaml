@@ -107,7 +107,25 @@
                             </Grid>
                         </Border>
                     </Button>
-                    <Button x:Name="RootAboutButton" Click="RootItem_Click" Tag="about" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="0" CornerRadius="8">
+                    <Button x:Name="RootAppearanceButton" Click="RootItem_Click" Tag="appearance" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="0" CornerRadius="8">
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14">
+                            <Grid ColumnSpacing="14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="40" Height="40" CornerRadius="8" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xE790;" FontSize="18" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="外观" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="AppearanceRootDesc" Text="主题色 · 激活后可用" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                    </Button>                    <Button x:Name="RootAboutButton" Click="RootItem_Click" Tag="about" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="0" CornerRadius="8">
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="18,14">
                             <Grid ColumnSpacing="14">
                                 <Grid.ColumnDefinitions>
@@ -349,7 +367,36 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
-            <!-- 子页：关于 -->
+            <!-- 子页：外观（主题色；仅已激活用户可用 —— 未激活时入口置灰、不可进入/不可选择） -->
+            <ScrollViewer x:Name="AppearanceSection" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                <StackPanel Spacing="8">
+                    <Border Style="{StaticResource CardStyle}">
+                        <Grid Padding="16,14" ColumnSpacing="18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="主题色" Style="{StaticResource SettingTitleStyle}" />
+                                <TextBlock x:Name="AppearanceDesc" Text="仅更改 MicLauncher 的强调色（按钮、开关、链接、选中高亮等），不会修改 Windows 主题或系统强调色设置。" Style="{StaticResource SettingDescriptionStyle}" />
+                            </StackPanel>
+                            <ComboBox x:Name="AccentCombo" Grid.Column="1" Width="200" VerticalAlignment="Center" SelectionChanged="AccentCombo_SelectionChanged" />
+                        </Grid>
+                    </Border>
+                    <Border x:Name="AppearancePreviewCard" Style="{StaticResource CardStyle}" Padding="16,14">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="预览" Style="{StaticResource SettingTitleStyle}" />
+                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <Button Content="强调按钮" Style="{StaticResource AccentButtonStyle}" Height="32" Padding="14,0" />
+                                <ToggleSwitch IsOn="True" OnContent="开" OffContent="关" />
+                                <HyperlinkButton Content="强调链接" />
+                            </StackPanel>
+                            <ProgressBar IsIndeterminate="True" Width="220" HorizontalAlignment="Left" />
+                            <TextBlock x:Name="AppearanceHint" FontSize="11.5" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>            <!-- 子页：关于 -->
             <ScrollViewer x:Name="AboutSection" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
                 <StackPanel Spacing="8">
                     <Border Style="{StaticResource CardStyle}" Padding="16,14">
