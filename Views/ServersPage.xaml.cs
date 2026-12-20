@@ -445,7 +445,9 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             FinishDetectionUi(server, results);
             var best = ServerPingService.PickBest(server, results);
             if (best is null)
-                _shell.Toast("检测完成", $"{server.Name}：所有线路均未响应。", ToastKind.Error);
+                _shell.Toast("检测完成", _state.SelectedAccount?.IsMicrosoft == true
+                    ? $"{server.Name}：所有线路均未响应。已选 Microsoft 正版账号时可直接点「一键进入」，由正版账号验证进入。"
+                    : $"{server.Name}：所有线路均未响应。若该服务器要求正版验证，请先切换到 Microsoft 正版账号再试。", ToastKind.Error);
             else
                 _shell.Toast("检测完成", $"最优线路：{best.DisplayLabel} · {results[best.DisplayAddress].LatencyMs} ms", ToastKind.Success);
         }

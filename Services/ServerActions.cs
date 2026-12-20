@@ -190,8 +190,30 @@ public static class ServerActions
         var target = forced ?? ServerPingService.PickBest(server, results);
         if (target is null)
         {
-            shell.Toast("没有可用线路", "所有线路均未响应，请稍后重试或展开查看各线路状态。", ToastKind.Error);
-            return (false, results);
+            if (account.IsMicrosoft)
+            {
+                // 正版账号：部分要求正版的服务器可能不响应状态查询（或超时）。不要因此阻断进服：
+                // 选择上次连接/首条线路，由 Minecraft 使用所选 Microsoft 正版账号的 accessToken 在登录阶段完成正版验证。
+                var last = state.Settings.RecentServers.FirstOrDefault(x =>
+                    string.Equals(x.ServerId, server.Id, StringComparison.OrdinalIgnoreCase));
+                target = (last is not null
+                              ? server.Addresses.FirstOrDefault(a =>
+                                  string.Equals(a.DisplayAddress, last.ConnectAddress, StringComparison.OrdinalIgnoreCase))
+                              : null)
+                         ?? server.Addresses.FirstOrDefault();
+                if (target is not null)
+                {
+                    Log.Info($"进入要求正版的服务器：元数据无响应，使用所选 Microsoft 正版账号（{account.Name}）携带凭据进服验证 → {server.Name} / {target.DisplayAddress}");
+                    shell.Toast("将使用正版账号验证", $"未获取到服务器元数据，已选择 {target.DisplayLabel}；进服时由所选正版账号完成验证。", ToastKind.Info);
+                }
+            }
+            if (target is null)
+            {
+                shell.Toast("没有可用线路", account.IsMicrosoft
+                    ? "所有线路均未响应，请稍后重试或展开查看各线路状态。"
+                    : "所有线路均未响应。若该服务器要求正版验证，请先在「账户」里切换到 Microsoft 正版账号再试。", ToastKind.Error);
+                return (false, results);
+            }
         }
         results.TryGetValue(target.DisplayAddress, out var probe);
         Log.Info($"一键进入：{server.Name} → {target.DisplayLabel}（{target.DisplayAddress}）" +
@@ -209,6 +231,13 @@ public static class ServerActions
     private static async Task<InstalledVersion?> ResolveVersionAsync(AppState state, MainWindow shell,
         GameServer server, ServerPingResult? probe)
     {
+        // 元数据无响应（例如要求正版的服务器）：沿用当前选中的已安装版本，不再依赖版本清单/手动选择，
+        // 直接携带所选 Microsoft 正版账号凭据进服，由服务器完成正版验证。
+        if (probe is not { Reachable: true } && state.SelectedVersion is not null)
+        {
+            Log.Info($"服务器元数据不可用，沿用当前选中版本 {state.SelectedVersion.Id} 进入 {server.Name}");
+            return state.SelectedVersion;
+        }
         var candidates = await VersionCandidatesAsync(state, probe?.VersionName);
         var match = FindInstalledMatch(state, candidates);
         if (match is not null)

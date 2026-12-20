@@ -26,24 +26,76 @@ public static class ServerPingService
 {
     // 只用于向服务器要状态；不参与真正进服的协议协商。
     private const int ProbeProtocol = 772;
-    private const int TimeoutMs = 2500;
+    private const int TimeoutMs = 4000;
+    // 部分服务器/代理只响应特定握手协议版本；首轮探测失败后并行尝试这些常见版本（1.21 / 1.20.4 / 1.20.1 / 任意）。
+    private static readonly int[] FallbackProtocols = { 767, 765, 760, 0 };
 
     public static async Task<ServerPingResult> PingAsync(ServerAddress address, CancellationToken ct = default)
     {
+        // 未显式写端口时，遵循 Minecraft 客户端规则：先解析 _minecraft._tcp.<host> SRV 记录（如 mcowo.top），
+        // 连接到 SRV 目标，但握手里的服务器地址仍使用原始域名（虚拟主机/代理需要）。
+        var connectHost = address.Host;
+        var connectPort = address.Port;
+        if (!address.ExplicitPort)
+        {
+            try
+            {
+                var srv = await SrvResolver.ResolveMinecraftAsync(address.Host, ct).ConfigureAwait(false);
+                if (srv is not null)
+                {
+                    connectHost = srv.Target;
+                    connectPort = srv.Port;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // SRV 查询失败：回退直连原始 host:port
+            }
+        }
+        var first = await PingOnceAsync(address, connectHost, connectPort, ProbeProtocol, TimeoutMs, ct).ConfigureAwait(false);
+        if (first.Reachable || ct.IsCancellationRequested) return first;
+        // 元数据/状态查询（SLP）本身不需要账号凭据（正版验证发生在真正登录进服阶段）。
+        // 这里只做协议版本兼容回退，避免把「特定协议才响应」的服务器误判为无响应。
+        var tasks = FallbackProtocols.Select(p => PingOnceAsync(address, connectHost, connectPort, p, 2800, ct)).ToList();
+        while (tasks.Count > 0)
+        {
+            var done = await Task.WhenAny(tasks).ConfigureAwait(false);
+            tasks.Remove(done);
+            ServerPingResult r;
+            try
+            {
+                r = await done.ConfigureAwait(false);
+            }
+            catch
+            {
+                continue;
+            }
+            if (r.Reachable) return r;
+        }
+        return first;
+    }
+
+    private static async Task<ServerPingResult> PingOnceAsync(ServerAddress address, string connectHost, int connectPort,
+        int protocol, int timeoutMs, CancellationToken ct)
+    {
         var result = new ServerPingResult();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeoutMs);
+        cts.CancelAfter(timeoutMs);
         var token = cts.Token;
         var sw = Stopwatch.StartNew();
         try
         {
             using var tcp = new TcpClient();
-            await tcp.ConnectAsync(address.Host, address.Port, token).ConfigureAwait(false);
+            await tcp.ConnectAsync(connectHost, connectPort, token).ConfigureAwait(false);
             await using var stream = tcp.GetStream();
 
             var handshake = new List<byte>();
             WriteVarInt(handshake, 0x00);
-            WriteVarInt(handshake, ProbeProtocol);
+            WriteVarInt(handshake, protocol);
             WriteString(handshake, address.Host);
             handshake.Add((byte)((address.Port >> 8) & 0xFF));
             handshake.Add((byte)(address.Port & 0xFF));

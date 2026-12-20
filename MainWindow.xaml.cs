@@ -26,6 +26,8 @@ public sealed partial class MainWindow : Window, IDialogService
     private string _currentKey = "";
     private string? _pendingNavigation;
     private bool _syncingSelection;
+    // 每个页面实例的后台刷新去重：慢网络下页面 OnShown 可能耗时很久，绝不能阻塞导航。
+    private readonly Dictionary<string, IRefreshablePage> _refreshingPages = new(StringComparer.OrdinalIgnoreCase);
 
     public MainWindow()
     {
@@ -435,12 +437,12 @@ public sealed partial class MainWindow : Window, IDialogService
             //（例如在资源管理器里手删版本目录）永远看不到。
             if (ContentFrame.Content is IRefreshablePage current)
             {
-                try { await current.OnShownAsync(); }
-                catch (Exception ex) { Log.Warn($"页面 {key} 刷新失败", ex); }
+                StartPageRefresh(key, current);
             }
             return;
         }
 
+        IRefreshablePage? toRefresh = null;
         _navigating = true;
         try
         {
@@ -465,26 +467,56 @@ public sealed partial class MainWindow : Window, IDialogService
             if (!ReferenceEquals(ContentFrame.Content, page)) ContentFrame.Content = page;
             _currentKey = key;
             SyncNavSelection(key);
-            if (page is IRefreshablePage refreshable)
-            {
-                try { await refreshable.OnShownAsync(); }
-                catch (Exception ex)
-                {
-                    Log.Warn($"页面 {key} 刷新失败", ex);
-                    Toast("页面加载失败", ex.Message, ToastKind.Error);
-                }
-            }
+            toRefresh = page as IRefreshablePage;
         }
         finally
         {
             _navigating = false;
         }
 
+        // 页面刷新（版本清单、服务器目录、激活校验等网络请求）放到后台进行，不阻塞切换页面：
+        // 以前在这里 await OnShownAsync，慢网络时 _navigating 长时间为 true，用户点其它侧栏项只会排进
+        // _pendingNavigation 而不切换 —— 表现为“卡死 / 切换无反应”。现在先完成切页，再异步刷新。
+        if (toRefresh is not null) StartPageRefresh(key, toRefresh);
+
         // 刷新期间用户又点了别的导航项：等当前导航收尾后，再补上最后一次请求。
         var pending = _pendingNavigation;
         _pendingNavigation = null;
         if (!string.IsNullOrEmpty(pending) && pending != _currentKey)
             await NavigateAsync(pending);
+    }
+
+    /// <summary>
+    /// 在后台启动页面的数据刷新（不阻塞导航）。同一页面实例已有刷新在进行时跳过，避免慢网络下重复请求；
+    /// 主题色变更重建页面后是新实例，会照常刷新（旧实例的收尾不会误删新实例的刷新标记）。
+    /// </summary>
+    private void StartPageRefresh(string key, IRefreshablePage page)
+    {
+        if (_refreshingPages.TryGetValue(key, out var running) && ReferenceEquals(running, page)) return;
+        _refreshingPages[key] = page;
+        _ = RunPageRefreshAsync(key, page);
+    }
+
+    private async Task RunPageRefreshAsync(string key, IRefreshablePage page)
+    {
+        try
+        {
+            await page.OnShownAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"页面 {key} 刷新失败", ex);
+            if (_currentKey == key && ReferenceEquals(ContentFrame.Content, page))
+                Toast("页面加载失败", ex.Message, ToastKind.Error);
+        }
+        finally
+        {
+            if (_refreshingPages.TryGetValue(key, out var current) && ReferenceEquals(current, page))
+                _refreshingPages.Remove(key);
+        }
     }
 
     private void SyncNavSelection(string key)
