@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -36,6 +37,12 @@ public static class HttpService
     /// 再协商一次也没有收益。
     /// </summary>
     private static HttpClient DownloadClient { get; } = CreateClient(decompress: false);
+
+    // 正在下载的目标文件（完整路径）：同一目标只允许一个任务写入，避免两个任务并发写同一个 .part
+    // （典型场景：同时安装 Fabric 26.2 与“为服务器安装原版 26.2”）。
+    private static readonly ConcurrentDictionary<string, byte> ActiveDownloads = new(StringComparer.OrdinalIgnoreCase);
+    // 下载空闲超时：超过这么久没有收到任何数据就中断本次尝试，由上层续传 / 切换镜像重试。
+    private const int IdleTimeoutSeconds = 20;
 
     private static HttpClient CreateClient(bool decompress)
     {
@@ -119,62 +126,121 @@ public static class HttpService
     public static async Task DownloadFileAsync(string url, string targetPath, Action<long>? bytesProgress = null,
         CancellationToken ct = default, long expectedSize = 0)
     {
+        var key = Path.GetFullPath(targetPath);
+        // 同一目标文件已被其他任务下载：直接报明确的“占用”错误，不并发写同一个 .part，也不当作网络错误重试。
+        if (!ActiveDownloads.TryAdd(key, 0))
+            throw new FileInUseException($"文件正被其他任务下载：{Path.GetFileName(targetPath)}，请等待该任务完成后再试。");
+        try
+        {
+            await DownloadFileCoreAsync(url, targetPath, bytesProgress, ct, expectedSize).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (InstallErrors.IsFileBusy(ex))
+        {
+            throw; // 已经是明确的占用错误，保留原文
+        }
+        catch (IOException ex) when (IsSharingViolation(ex))
+        {
+            // 其它进程/程序占用了目标文件或 .part：明确告知占用，不伪装成“下载失败 / 请检查网络”。
+            throw new FileInUseException($"文件正被其他程序占用：{Path.GetFileName(targetPath)}，请关闭占用该文件的程序后再试。", ex);
+        }
+        finally
+        {
+            ActiveDownloads.TryRemove(key, out _);
+        }
+    }
+
+    private static bool IsSharingViolation(IOException ex)
+    {
+        var code = ex.HResult & 0xFFFF;
+        if (code == 32 || code == 33) return true; // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+        var m = ex.Message;
+        return m.Contains("being used by another process", StringComparison.OrdinalIgnoreCase)
+               || m.Contains("正由另一进程使用", StringComparison.Ordinal)
+               || m.Contains("被另一进程使用", StringComparison.Ordinal);
+    }
+
+    private static async Task DownloadFileCoreAsync(string url, string targetPath, Action<long>? bytesProgress,
+        CancellationToken ct, long expectedSize)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
         var tmp = targetPath + ".part";
 
-        long existing = 0;
-        try
-        {
-            if (File.Exists(tmp)) existing = new FileInfo(tmp).Length;
-        }
-        catch { existing = 0; }
-
-        // 残片其实已经下完（上次只差改名）：直接落地。
-        if (expectedSize > 0 && existing >= expectedSize)
-        {
-            try
-            {
-                File.Move(tmp, targetPath, true);
-                return;
-            }
-            catch { existing = 0; }
-        }
-
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            if (existing > 0) request.Headers.Range = new RangeHeaderValue(existing, null);
+            long existing = 0;
+            try
+            {
+                if (File.Exists(tmp)) existing = new FileInfo(tmp).Length;
+            }
+            catch { existing = 0; }
 
-            using var response = await DownloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
-
-            // 续传起点已超过服务器上的文件长度：残片不可信，丢弃后从头再来一次。
-            if (existing > 0 && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+            // 残片比目标还大：不可信，删掉重下。
+            if (expectedSize > 0 && existing > expectedSize)
             {
                 try { File.Delete(tmp); } catch { }
                 existing = 0;
-                continue;
             }
 
-            // 只有明确返回 206 才追加，否则（服务器不支持 Range 或文件已变）重写整个文件。
-            var appending = existing > 0 && response.StatusCode == HttpStatusCode.PartialContent;
-            if (!appending) response.EnsureSuccessStatusCode();
-
-            await using (var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-            await using (var output = new FileStream(tmp, appending ? FileMode.Append : FileMode.Create,
-                             FileAccess.Write, FileShare.None, 128 * 1024, true))
+            // 残片其实已经下完（上次只差改名）：直接落地。
+            if (expectedSize > 0 && existing >= expectedSize)
             {
-                var buffer = new byte[128 * 1024];
-                int read;
-                while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                try
                 {
-                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                    bytesProgress?.Invoke(read);
+                    File.Move(tmp, targetPath, true);
+                    return;
                 }
+                catch { existing = 0; }
             }
 
-            File.Move(tmp, targetPath, true);
-            return;
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (existing > 0) request.Headers.Range = new RangeHeaderValue(existing, null);
+
+            // 空闲超时：下载过程中超过 IdleTimeoutSeconds 未收到任何数据 → 中断本次尝试，
+            // 保留 .part 继续续传 / 由上层切换镜像重试，避免连接假死时无限等待。
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            try
+            {
+                idle.CancelAfter(TimeSpan.FromSeconds(IdleTimeoutSeconds));
+                using var response = await DownloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
+                    .ConfigureAwait(false);
+
+                // 续传起点已超过服务器上的文件长度：残片不可信，丢弃后从头再来一次。
+                if (existing > 0 && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+                {
+                    try { File.Delete(tmp); } catch { }
+                    existing = 0;
+                    continue;
+                }
+
+                // 只有明确返回 206 才追加，否则（服务器不支持 Range 或文件已变）重写整个文件。
+                var appending = existing > 0 && response.StatusCode == HttpStatusCode.PartialContent;
+                if (!appending) response.EnsureSuccessStatusCode();
+
+                await using (var input = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false))
+                await using (var output = new FileStream(tmp, appending ? FileMode.Append : FileMode.Create,
+                                 FileAccess.Write, FileShare.None, 128 * 1024, true))
+                {
+                    var buffer = new byte[128 * 1024];
+                    while (true)
+                    {
+                        idle.CancelAfter(TimeSpan.FromSeconds(IdleTimeoutSeconds)); // 每读到数据就重置空闲计时
+                        var read = await input.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                        if (read <= 0) break;
+                        await output.WriteAsync(buffer.AsMemory(0, read), idle.Token).ConfigureAwait(false);
+                        bytesProgress?.Invoke(read);
+                    }
+                }
+
+                File.Move(tmp, targetPath, true);
+                return;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // 空闲超时（不是用户取消）：首次 → 保留 .part 续传再试一次；
+                // 再次超时 → 抛普通 IO 错误，交给上层按网络/镜像回退逻辑重试。
+                if (attempt == 0) continue;
+                throw new IOException($"下载超时：超过 {IdleTimeoutSeconds} 秒未收到数据", new TimeoutException());
+            }
         }
 
         throw new IOException("下载失败：无法确定续传起点，请重试。");

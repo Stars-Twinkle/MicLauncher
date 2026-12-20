@@ -312,6 +312,7 @@ public static class ServerActions
     private static async Task<InstalledVersion?> InstallVanillaAsync(AppState state, MainWindow shell, string versionId)
     {
         TaskProgressHandle? task = null;
+        var existedBefore = Directory.Exists(state.Versions.VersionDirectory(versionId));
         try
         {
             var summary = await state.Versions.FindSummaryAsync(versionId);
@@ -346,15 +347,25 @@ public static class ServerActions
             shell.Toast("已取消安装", "没有进入服务器。", ToastKind.Info);
             return null;
         }
+        catch (Exception ex) when (InstallErrors.IsDuplicate(ex) || InstallErrors.IsFileBusy(ex))
+        {
+            // 重复安装 / 文件被其他任务占用：还没开始（或没有碰）半成品目录，绝不能清理别人的安装目录；
+            // 直接说明原因，不当作网络失败。
+            Log.Info($"为服务器安装 {versionId} 未完成：{ex.Message}");
+            task?.Fail($"安装失败：{ex.Message}");
+            shell.Toast(InstallErrors.IsDuplicate(ex) ? "未开始安装" : "文件被占用", ex.Message, ToastKind.Info);
+            return null;
+        }
         catch (Exception ex)
         {
             Log.Error("为服务器安装原版版本失败", ex);
             task?.Hide();
             // 失败时清掉本次留下的半成品版本目录（带 .mic-installing 标记的才是未完成安装）。
+            // 只清理本次开始前不存在的目录，避免误删另一个并发任务正在安装的同版本目录。
             try
             {
                 var dir = state.Versions.VersionDirectory(versionId);
-                if (File.Exists(Path.Combine(dir, ".mic-installing"))) Directory.Delete(dir, true);
+                if (!existedBefore && File.Exists(Path.Combine(dir, ".mic-installing"))) Directory.Delete(dir, true);
             }
             catch { /* 清理失败不影响提示 */ }
             shell.Toast("安装版本失败", ex.Message, ToastKind.Error);

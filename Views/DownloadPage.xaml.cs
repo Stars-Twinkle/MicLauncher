@@ -1294,9 +1294,17 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 ? $"已删除本次未完成的内容（{removed} 个版本目录）。"
                 : "已取消，没有产生可清理的内容。", ToastKind.Info);
         }
+        catch (InstallInProgressException ex)
+        {
+            // 重复安装：尚未启动任何下载，直接明确告诉用户，而不是报“网络失败”。
+            Log.Info($"未开始安装：{ex.Message}");
+            task.Fail($"未开始安装：{ex.Message}");
+            _shell.Toast("未开始安装", ex.Message, ToastKind.Info);
+        }
         catch (Exception ex)
         {
-            Log.Error("安装游戏失败", ex);
+            var busy = InstallErrors.IsFileBusy(ex);
+            Log.Warn(busy ? "安装失败（文件被其他任务占用）" : "安装游戏失败", ex);
             // 不再弹模态框：失败原因留在任务列表，已下载的文件保留，可直接点「继续」重试。
             task.Fail($"安装失败：{ex.Message}", () =>
             {
@@ -1308,7 +1316,9 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
                 Install_Click(this, new RoutedEventArgs());
                 return Task.CompletedTask;
             });
-            _shell.Toast("安装失败", "已下载的文件会保留，可在「任务列表」里点继续。", ToastKind.Error);
+            _shell.Toast(busy ? "文件被占用" : "安装失败",
+                busy ? ex.Message : "已下载的文件会保留，可在「任务列表」里点继续。",
+                busy ? ToastKind.Info : ToastKind.Error);
         }
         finally
         {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net.Http;
@@ -104,6 +105,45 @@ public static class RuleEvaluator
 
 public sealed class VersionService
 {
+    // 正在安装的版本（key = 基础版本 id）：同一版本已有安装任务时直接报错，不启动第二次下载。
+    private static readonly ConcurrentDictionary<string, byte> ActiveInstalls = new(StringComparer.OrdinalIgnoreCase);
+    // 同一异步调用链内的重入（如 Fabric 安装 → InstallVanillaAsync 安装同一个基础版本）直接放行。
+    private static readonly AsyncLocal<HashSet<string>?> HeldInstalls = new();
+
+    private static IDisposable BeginInstall(string versionKey, string displayName)
+    {
+        var key = (versionKey ?? "").Trim().ToLowerInvariant();
+        var held = HeldInstalls.Value;
+        if (held is not null && held.Contains(key)) return NoopDisposable.Instance;
+        if (!ActiveInstalls.TryAdd(key, 0))
+            throw new InstallInProgressException(displayName);
+        held ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        held.Add(key);
+        HeldInstalls.Value = held;
+        return new InstallLease(key, held);
+    }
+
+    private sealed class InstallLease : IDisposable
+    {
+        private readonly string _key;
+        private readonly HashSet<string> _held;
+        private int _disposed;
+        public InstallLease(string key, HashSet<string> held) { _key = key; _held = held; }
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            ActiveInstalls.TryRemove(_key, out _);
+            lock (_held) _held.Remove(_key);
+            if (_held.Count == 0) HeldInstalls.Value = null;
+        }
+    }
+
+    private sealed class NoopDisposable : IDisposable
+    {
+        public static readonly NoopDisposable Instance = new();
+        public void Dispose() { }
+    }
+
     private readonly ConfigService _config;
     private readonly Dictionary<string, (VersionManifest Manifest, DateTime Fetched)> _manifests = new();
     private readonly object _manifestGate = new();
@@ -193,6 +233,7 @@ public sealed class VersionService
     public async Task InstallVanillaAsync(VersionSummary summary, IProgress<InstallProgress>? progress = null,
         CancellationToken ct = default)
     {
+        using var installSlot = BeginInstall(summary.Id, summary.Id);
         var id = summary.Id;
         var versionDir = Path.Combine(VersionsDirectory, id);
         var jsonPath = Path.Combine(versionDir, id + ".json");
@@ -318,6 +359,7 @@ public sealed class VersionService
     public async Task<InstalledVersion> InstallFabricAsync(string gameVersion, string? loaderVersion,
         IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
     {
+        using var installSlot = BeginInstall(gameVersion, gameVersion);
         var reporter = new ProgressReporter(progress);
         reporter.Report("准备 Fabric", "正在获取加载器版本…", 0.01, 0, 0);
         var loaders = await GetFabricLoadersAsync(gameVersion, ct).ConfigureAwait(false);
@@ -628,6 +670,7 @@ public sealed class VersionService
     public async Task<InstalledVersion> InstallQuiltAsync(string gameVersion, string loaderVersion,
         IProgress<InstallProgress>? progress = null, CancellationToken ct = default)
     {
+        using var installSlot = BeginInstall(gameVersion, gameVersion);
         var reporter = new ProgressReporter(progress);
         reporter.Report("准备 Quilt", "正在获取加载器档案…", 0.01, 0, 0);
         var summary = await FindSummaryAsync(gameVersion, ct).ConfigureAwait(false);
@@ -693,6 +736,7 @@ public sealed class VersionService
     private async Task<InstalledVersion> InstallWithInstallerAsync(VersionSummary summary, string loader,
         string loaderVersion, CancellationToken ct, IProgress<InstallProgress>? progress)
     {
+        using var installSlot = BeginInstall(summary.Id, summary.Id);
         var reporter = new ProgressReporter(progress);
         reporter.Report($"安装 {loader}", "正在准备基础版本…", 0.02, 0, 0);
         var versionJson = Path.Combine(VersionsDirectory, summary.Id, summary.Id + ".json");
@@ -1867,6 +1911,12 @@ public sealed class VersionService
                         return;
                     }
                     catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) when (InstallErrors.IsFileBusy(ex) || InstallErrors.IsDuplicate(ex))
+                    {
+                        // 文件被其他任务占用 / 重复安装：不重试、不切换镜像、不当作网络错误。
+                        last = ex;
+                        break;
+                    }
                     catch (Exception ex)
                     {
                         last = ex;
@@ -1879,6 +1929,8 @@ public sealed class VersionService
                     }
                 }
 
+                if (last is not null && (InstallErrors.IsFileBusy(last) || InstallErrors.IsDuplicate(last)))
+                    throw last;
                 throw new IOException($"下载失败：{Path.GetFileName(task.Path)}", last);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1899,7 +1951,12 @@ public sealed class VersionService
         semaphore.Dispose();
         ct.ThrowIfCancellationRequested();
         if (failed.Count > 0)
-            throw new AggregateException("部分游戏文件下载失败，请检查网络后重试。", failed);
+        {
+            var busy = failed.Any(x => InstallErrors.IsFileBusy(x) || InstallErrors.IsDuplicate(x));
+            throw new AggregateException(busy
+                ? "部分文件正被其他任务占用，请等待对应任务完成后再试。"
+                : "部分游戏文件下载失败，请检查网络后重试。", failed);
+        }
         reporter.ReportStage(stage, tasks.Count, tasks.Count, total, total, from, to);
     }
 
