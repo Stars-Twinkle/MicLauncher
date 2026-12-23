@@ -29,16 +29,31 @@ public static class ThemeService
     public static readonly AccentOption SystemOption = new("System", "跟随系统（默认）", null);
 
     private const string ThemeApiUrl = "https://api.miclauncher.cn/api/license/theme.php";
+    private const string AppearanceApiUrl = "https://api.miclauncher.cn/api/license/appearance.php";
     private const string VaultInfo = "MicLauncher.ThemeVault.v1";
     private static readonly byte[] VaultInfoBytes = Encoding.UTF8.GetBytes(VaultInfo);
+    private const string AppearanceInfo = "MicLauncher.AppearanceVault.v1"; // 域分离：与内置调色板不同密钥上下文
+    private static readonly byte[] AppearanceInfoBytes = Encoding.UTF8.GetBytes(AppearanceInfo);
     // 非机密协议参数（与 api/license/theme.php 一致）；真正的密钥来自有效许可证哈希，不在客户端保存。
     private static readonly byte[] VaultSalt = Convert.FromHexString("78e67302ee5a38ab48b962d46469c56c");
+    private static readonly byte[] AppearanceSalt = Convert.FromHexString("9c1b7e2a58d4f603a1c9e7b2d4f68013");
 
     private static readonly object Gate = new();
     private static readonly List<AccentOption> _palette = new();
     private static Microsoft.UI.Dispatching.DispatcherQueue? _uiQueue;
     private static bool _unlocked;
     private static string _currentKey = "System";
+    private static string _licenseHash = "";
+    private static string _customAccentHex = "";
+    private static string _backgroundDataUrl = "";
+    private static string _appearanceBlob = "";
+
+    /// <summary>自定义强调色（#RRGGBB，来自已解密的加密外观包；空 = 未设置）。</summary>
+    public static string CustomAccentHex => _customAccentHex;
+    /// <summary>自定义背景图 dataURL（来自已解密的加密外观包；空 = 无背景）。</summary>
+    public static string BackgroundDataUrl => _backgroundDataUrl;
+    public static bool HasCustomAccent => _customAccentHex.Length > 0;
+    public static bool HasBackground => _backgroundDataUrl.Length > 0;
 
     public static bool IsUnlocked => _unlocked;
 
@@ -72,6 +87,10 @@ public static class ThemeService
             _unlocked = false;
             _palette.Clear();
             _currentKey = "System";
+            _licenseHash = "";
+            _customAccentHex = "";
+            _backgroundDataUrl = "";
+            _appearanceBlob = "";
         }
         Apply("System");
     }
@@ -90,6 +109,7 @@ public static class ThemeService
             if (System.Text.RegularExpressions.Regex.IsMatch(hash, "^[a-f0-9]{64}$") != true) return false;
             var cached = App.State?.Settings?.ThemeVaultCache ?? "";
             if (cached.Length == 0 || !TryDecryptVault(cached, hash, out var options)) return false;
+            TryLoadCachedAppearance(hash);
             string effective;
             lock (Gate)
             {
@@ -125,6 +145,7 @@ public static class ThemeService
     private static string NormalizeSaved(string? key)
     {
         if (string.IsNullOrWhiteSpace(key) || string.Equals(key, "System", StringComparison.OrdinalIgnoreCase)) return "System";
+        if (string.Equals(key, "Custom", StringComparison.OrdinalIgnoreCase)) return _customAccentHex.Length > 0 ? "Custom" : "System";
         lock (Gate)
         {
             var m = _palette.FirstOrDefault(o => string.Equals(o.Key, key, StringComparison.OrdinalIgnoreCase));
@@ -145,7 +166,16 @@ public static class ThemeService
             return false;
         }
         var k = key?.Trim() ?? "";
-        if (!string.Equals(k, "System", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(k, "Custom", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_customAccentHex.Length == 0)
+            {
+                error = "尚未设置自定义强调色，请先使用色盘选择颜色。";
+                return false;
+            }
+            k = "Custom";
+        }
+        else if (!string.Equals(k, "System", StringComparison.OrdinalIgnoreCase))
         {
             lock (Gate)
             {
@@ -190,10 +220,12 @@ public static class ThemeService
         }
 
         // 1) 本地密文缓存（仅持有同一有效许可证哈希才能解开；离线可用）。
+        TryLoadCachedAppearance(licenseHash);
         var cached = App.State?.Settings?.ThemeVaultCache ?? "";
         if (cached.Length > 0 && TryDecryptVault(cached, licenseHash, out var cachedOptions))
         {
             SetUnlocked(cachedOptions);
+            await SyncAppearanceFromServerAsync(licenseHash, ct).ConfigureAwait(false);
             return true;
         }
 
@@ -215,6 +247,7 @@ public static class ThemeService
                 Log.Warn("缓存加密主题包失败", ex);
             }
             SetUnlocked(options);
+            await SyncAppearanceFromServerAsync(licenseHash, ct).ConfigureAwait(false);
             return true;
         }
 
@@ -331,6 +364,10 @@ public static class ThemeService
                 _unlocked = false;
                 _palette.Clear();
                 _currentKey = "System";
+                _licenseHash = "";
+                _customAccentHex = "";
+                _backgroundDataUrl = "";
+                _appearanceBlob = "";
             }
             Apply("System");
             if (wasUnlocked)
@@ -379,9 +416,16 @@ public static class ThemeService
             var key = NormalizeSaved(accentKey);
             _currentKey = key;
             string? hex;
-            lock (Gate)
+            if (key == "Custom")
             {
-                hex = key == "System" ? null : _palette.FirstOrDefault(o => string.Equals(o.Key, key, StringComparison.OrdinalIgnoreCase))?.Hex;
+                hex = _customAccentHex;
+            }
+            else
+            {
+                lock (Gate)
+                {
+                    hex = key == "System" ? null : _palette.FirstOrDefault(o => string.Equals(o.Key, key, StringComparison.OrdinalIgnoreCase))?.Hex;
+                }
             }
             baseColor = hex is not null ? ParseHex(hex) : GetSystemAccent();
         }
@@ -506,6 +550,296 @@ public static class ThemeService
         catch (Exception ex)
         {
             Log.Warn("写入主题字典失败", ex);
+        }
+        ApplyBackgroundToShell();
+    }
+
+    // ======================================================================
+    // 自定义外观加密包（色盘强调色 + 背景图）：与内置调色板同样走 AES-256-GCM + HKDF(license_hash)
+    //  · 明文只存在于内存中的加密包解包结果；磁盘缓存 / 服务端 appearance_vault 只存密文。
+    //  · 服务端只对有效许可证下发/接收密文；失效 → Lock() 清除并恢复默认。
+    // ======================================================================
+
+    private static void ApplyCurrentOnUi()
+    {
+        RunOnUi(() =>
+        {
+            var key = NormalizeSaved(DecodeSavedKey());
+            _currentKey = key;
+            Apply(key);
+            try { StateChanged?.Invoke(); } catch { }
+        });
+    }
+
+    private static bool TryLoadCachedAppearance(string hash)
+    {
+        try
+        {
+            var cached = App.State?.Settings?.AppearanceVaultCache ?? "";
+            if (cached.Length == 0 || !TryDecryptAppearance(cached, hash, out var accent, out var bg))
+            {
+                _customAccentHex = "";
+                _backgroundDataUrl = "";
+                _appearanceBlob = "";
+                return false;
+            }
+            _licenseHash = hash;
+            _customAccentHex = accent;
+            _backgroundDataUrl = bg;
+            _appearanceBlob = cached;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取本地加密外观缓存失败", ex);
+            return false;
+        }
+    }
+
+    private static async Task SyncAppearanceFromServerAsync(string hash, CancellationToken ct)
+    {
+        try
+        {
+            var server = await FetchAppearanceAsync(hash, ct).ConfigureAwait(false);
+            if (server is null) return; // 网络/服务异常：保留本地加密缓存（仍是上次已知外观）
+            if (server.Length == 0)
+            {
+                if (_appearanceBlob.Length == 0 && _customAccentHex.Length == 0 && _backgroundDataUrl.Length == 0) return;
+                _customAccentHex = "";
+                _backgroundDataUrl = "";
+                _appearanceBlob = "";
+                try { App.State!.Settings.AppearanceVaultCache = ""; App.State.Config.Save(); } catch { }
+                ApplyCurrentOnUi();
+                return;
+            }
+            if (string.Equals(server, _appearanceBlob, StringComparison.Ordinal)) return;
+            if (!TryDecryptAppearance(server, hash, out var accent, out var bg)) return;
+            _licenseHash = hash;
+            _customAccentHex = accent;
+            _backgroundDataUrl = bg;
+            _appearanceBlob = server;
+            try { App.State!.Settings.AppearanceVaultCache = server; App.State.Config.Save(); } catch { }
+            ApplyCurrentOnUi();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("同步服务端加密外观包失败", ex);
+        }
+    }
+
+    private static async Task<string?> FetchAppearanceAsync(string hash, CancellationToken ct)
+    {
+        try
+        {
+            var payload = JsonSerializer.Serialize(new Dictionary<string, object?> { ["action"] = "get", ["license_hash"] = hash });
+            using var request = new HttpRequestMessage(HttpMethod.Post, AppearanceApiUrl)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("X-ML-Key", MiclauncherAuthService.ApiKey);
+            using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (!(root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)) return null;
+            return root.TryGetProperty("blob", out var blobEl) && blobEl.ValueKind == JsonValueKind.String
+                ? blobEl.GetString() ?? ""
+                : null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("获取加密外观包失败", ex);
+            return null;
+        }
+    }
+
+    private static string EncryptAppearance(string plainJson, string licenseHash)
+    {
+        var key = HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(licenseHash), 32, AppearanceSalt, AppearanceInfoBytes);
+        var plain = Encoding.UTF8.GetBytes(plainJson);
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var tag = new byte[16];
+        var ct = new byte[plain.Length];
+        using (var aes = new AesGcm(key, 16))
+        {
+            aes.Encrypt(nonce, plain, ct, tag, AppearanceInfoBytes);
+        }
+        var blob = new byte[12 + 16 + ct.Length];
+        Buffer.BlockCopy(nonce, 0, blob, 0, 12);
+        Buffer.BlockCopy(tag, 0, blob, 12, 16);
+        Buffer.BlockCopy(ct, 0, blob, 28, ct.Length);
+        return Convert.ToBase64String(blob);
+    }
+
+    private static bool TryDecryptAppearance(string blobBase64, string licenseHash, out string accentHex, out string backgroundDataUrl)
+    {
+        accentHex = "";
+        backgroundDataUrl = "";
+        try
+        {
+            var blob = Convert.FromBase64String(blobBase64);
+            if (blob.Length < 12 + 16 + 2) return false;
+            var nonce = blob.AsSpan(0, 12);
+            var tag = blob.AsSpan(12, 16);
+            var ct = blob.AsSpan(28);
+            var key = HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(licenseHash), 32, AppearanceSalt, AppearanceInfoBytes);
+            var plain = new byte[ct.Length];
+            using (var aes = new AesGcm(key, 16))
+            {
+                aes.Decrypt(nonce, ct, tag, plain, AppearanceInfoBytes);
+            }
+            using var doc = JsonDocument.Parse(plain);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (!root.TryGetProperty("v", out var vEl) || vEl.ValueKind != JsonValueKind.Number || vEl.GetInt32() != 1) return false;
+            var a = root.TryGetProperty("accent", out var aEl) && aEl.ValueKind == JsonValueKind.String ? aEl.GetString() ?? "" : "";
+            var b = root.TryGetProperty("background", out var bEl) && bEl.ValueKind == JsonValueKind.String ? bEl.GetString() ?? "" : "";
+            if (a.Length > 0 && System.Text.RegularExpressions.Regex.IsMatch(a, "^#[0-9A-Fa-f]{6}$") != true) return false;
+            if (b.Length > 0 && (!b.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || b.Length > 3200000)) return false;
+            accentHex = a.Length > 0 ? a.ToUpperInvariant() : "";
+            backgroundDataUrl = b;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("解密自定义外观包失败（许可证无效或缓存损坏）", ex);
+            accentHex = "";
+            backgroundDataUrl = "";
+            return false;
+        }
+    }
+
+    private static async Task<string?> UploadAppearanceAsync(string hash, string accentHex, string backgroundDataUrl, CancellationToken ct)
+    {
+        try
+        {
+            var plainJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["v"] = 1,
+                ["accent"] = accentHex ?? "",
+                ["background"] = backgroundDataUrl ?? ""
+            });
+            var blob = EncryptAppearance(plainJson, hash);
+            if (blob.Length == 0 || blob.Length > 4800000) return null;
+            var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["action"] = "save",
+                ["license_hash"] = hash,
+                ["blob"] = blob
+            });
+            using var request = new HttpRequestMessage(HttpMethod.Post, AppearanceApiUrl)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("X-ML-Key", MiclauncherAuthService.ApiKey);
+            using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True ? blob : null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("上传加密外观包失败", ex);
+            return null;
+        }
+    }
+
+    /// <summary>设置自定义强调色（色盘，任意 #RRGGBB）：加密打包上传，仅有效许可证可用。</summary>
+    public static async Task<(bool Ok, string Error)> SetCustomAccentAsync(string hex, CancellationToken ct = default)
+    {
+        hex = (hex ?? "").Trim().ToUpperInvariant();
+        if (System.Text.RegularExpressions.Regex.IsMatch(hex, "^#[0-9A-F]{6}$") != true)
+            return (false, "颜色格式无效（应为 #RRGGBB）。");
+        if (!_unlocked || _licenseHash.Length == 0)
+            return (false, "自定义外观仅向已激活用户开放，请先激活数字许可证。");
+        var prev = _customAccentHex;
+        _customAccentHex = hex;
+        var blob = await UploadAppearanceAsync(_licenseHash, hex, _backgroundDataUrl, ct).ConfigureAwait(false);
+        if (blob is null)
+        {
+            _customAccentHex = prev;
+            return (false, "保存自定义外观失败，请检查网络后重试。");
+        }
+        _appearanceBlob = blob;
+        var enc = SecretProtector.Protect("Custom");
+        if (enc.Length == 0)
+        {
+            _customAccentHex = prev;
+            return (false, "保存主题色失败，请稍后重试。");
+        }
+        try
+        {
+            App.State!.Settings.AccentProtected = enc;
+            App.State.Settings.AppearanceVaultCache = blob;
+            App.State.Config.Save();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("保存自定义外观配置失败", ex);
+        }
+        RunOnUi(() =>
+        {
+            _currentKey = "Custom";
+            Apply("Custom");
+            try { StateChanged?.Invoke(); } catch { }
+        });
+        return (true, "");
+    }
+
+    /// <summary>设置 / 移除自定义背景图（dataURL，jpg/png/webp）：加密打包上传，仅有效许可证可用。</summary>
+    public static async Task<(bool Ok, string Error)> SetBackgroundAsync(string? dataUrl, CancellationToken ct = default)
+    {
+        if (!_unlocked || _licenseHash.Length == 0)
+            return (false, "自定义外观仅向已激活用户开放，请先激活数字许可证。");
+        var bg = (dataUrl ?? "").Trim();
+        if (bg.Length > 0 && (!bg.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || bg.Length > 3200000))
+            return (false, "背景图片数据无效或过大（请压缩到 1.5MB 以内）。");
+        var prev = _backgroundDataUrl;
+        var prevBlob = _appearanceBlob;
+        var blob = await UploadAppearanceAsync(_licenseHash, _customAccentHex, bg, ct).ConfigureAwait(false);
+        if (blob is null)
+            return (false, "保存背景失败，请检查网络后重试。");
+        _backgroundDataUrl = bg;
+        _appearanceBlob = blob;
+        try
+        {
+            App.State!.Settings.AppearanceVaultCache = blob;
+            App.State.Config.Save();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("保存背景配置失败", ex);
+            _backgroundDataUrl = prev;
+            _appearanceBlob = prevBlob;
+            return (false, "保存背景配置失败，请稍后重试。");
+        }
+        ApplyCurrentOnUi();
+        return (true, "");
+    }
+
+    private static void ApplyBackgroundToShell()
+    {
+        try
+        {
+            App.Shell?.SetAppearanceBackground(_unlocked ? _backgroundDataUrl : null);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("应用自定义背景失败", ex);
         }
     }
 

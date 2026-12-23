@@ -12,6 +12,7 @@ using MicLauncher.Services;
 using MicLauncher.Views;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using WinRT.Interop;
 
 namespace MicLauncher;
@@ -159,6 +160,52 @@ public sealed partial class MainWindow : Window, IDialogService
     public bool IsLightTheme =>
         RootGrid.ActualTheme == ElementTheme.Light ||
         (RootGrid.ActualTheme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Light);
+
+    /// <summary>
+    /// 应用 / 清除自定义背景图（来自已解密的加密外观包，dataURL）。
+    /// 仅设置本进程主窗口 RootGrid 的 ImageBrush（半透明，保证文字可读），不修改系统壁纸或其它窗口。
+    /// </summary>
+    public void SetAppearanceBackground(string? dataUrl)
+    {
+        void Apply(string? url)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                {
+                    RootGrid.Background = null;
+                    return;
+                }
+                var comma = url.IndexOf(',');
+                if (comma < 0) { RootGrid.Background = null; return; }
+                var bytes = Convert.FromBase64String(url[(comma + 1)..]);
+                var stream = new InMemoryRandomAccessStream();
+                using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+                {
+                    writer.WriteBytes(bytes);
+                    writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+                    writer.FlushAsync().AsTask().GetAwaiter().GetResult();
+                }
+                stream.Seek(0);
+                var bmp = new BitmapImage();
+                bmp.SetSource(stream);
+                RootGrid.Background = new ImageBrush
+                {
+                    ImageSource = bmp,
+                    Stretch = Stretch.UniformToFill,
+                    Opacity = 0.55
+                };
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("设置自定义背景图失败", ex);
+                RootGrid.Background = null;
+            }
+        }
+
+        if (DispatcherQueue.HasThreadAccess) Apply(dataUrl);
+        else DispatcherQueue.TryEnqueue(() => Apply(dataUrl));
+    }
 
     private void TryEnableMica()
     {
@@ -455,7 +502,6 @@ public sealed partial class MainWindow : Window, IDialogService
                     "download" => new DownloadPage(),
                     "downloads" => new TasksPage(),
                     "accounts" => new AccountsPage(),
-                    "activation" => new ActivationPage(),
                     "settings" => new SettingsPage(),
                     _ => new HomePage()
                 };
@@ -596,7 +642,7 @@ public sealed partial class MainWindow : Window, IDialogService
         => _state.Tasks.Start(title, cancelable, initialStatus);
 
     // ---------------- Search ----------------
-    private static readonly string[] PageNames = { "主页", "版本管理", "服务器", "下载游戏", "任务列表", "账户", "激活", "设置" };
+    private static readonly string[] PageNames = { "主页", "版本管理", "服务器", "下载游戏", "任务列表", "账户", "设置" };
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
@@ -633,7 +679,6 @@ public sealed partial class MainWindow : Window, IDialogService
             "下载列表" => "downloads",
             "任务列表" => "downloads",
             "账户" => "accounts",
-            "激活" => "activation",
             "设置" => "settings",
             _ => version is not null ? "versions" : ""
         };

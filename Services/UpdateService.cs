@@ -326,7 +326,7 @@ public sealed class UpdateService
     /// </summary>
     private async Task<UpdateInfo?> CheckViaOfficialPriorityAsync(CancellationToken ct)
     {
-        const string gateMessage = "Priority Beta · 抢先版仅向已激活用户开放：请先在「激活」页输入激活码，或登录已关联数字许可证的 MicLauncher 账户。";
+        const string gateMessage = "Priority Beta · 抢先版仅向已激活用户开放：请先在「设置 → 激活」输入激活码，或登录已关联数字许可证的 MicLauncher 账户。";
         var state = _state;
         if (state is null) throw new InvalidOperationException(gateMessage);
 
@@ -362,7 +362,7 @@ public sealed class UpdateService
                 if (!string.IsNullOrWhiteSpace(msg))
                     throw new InvalidOperationException(msg);
                 if ((int)response.StatusCode is 401 or 403)
-                    throw new InvalidOperationException("Priority Beta · 抢先版仅向已激活用户开放（当前许可证可能已失效或未关联账户）。请到「激活」页检查激活状态。");
+            throw new InvalidOperationException("Priority Beta · 抢先版仅向已激活用户开放（当前许可证可能已失效或未关联账户）。请到「设置 → 激活」检查激活状态。");
                 throw new InvalidOperationException($"获取 Priority Beta · 抢先版更新失败（HTTP {(int)response.StatusCode}）。");
             }
 

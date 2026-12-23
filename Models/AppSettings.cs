@@ -31,6 +31,9 @@ public sealed class AppSettings
 
     /// <summary>服务端下发的加密主题包缓存（AES-256-GCM；离开有效许可证哈希无法解密）。</summary>
     public string ThemeVaultCache { get; set; } = "";
+
+    /// <summary>自定义外观（色盘强调色 + 背景图）的加密包缓存：AES-256-GCM，密钥由有效许可证哈希派生；离开许可证无法解密。</summary>
+    public string AppearanceVaultCache { get; set; } = "";
     public string JvmArguments { get; set; } = "";
     public bool HideAfterLaunch { get; set; } = true;
     public bool ShowSnapshots { get; set; } = false;

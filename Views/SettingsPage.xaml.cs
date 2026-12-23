@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using MicLauncher.Services;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using WinRT.Interop;
 
 namespace MicLauncher.Views;
@@ -24,7 +25,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     private ClientIdProfile? _currentProfile;
     private SettingsSection _section = SettingsSection.Root;
 
-    private enum SettingsSection { Root, Game, Download, Update, MsLogin, Behavior, Appearance, About }
+    private enum SettingsSection { Root, Game, Download, Update, MsLogin, Behavior, Appearance, Activation, About }
 
     public SettingsPage()
     {
@@ -48,6 +49,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
                 "mslogin" => SettingsSection.MsLogin,
                 "behavior" => SettingsSection.Behavior,
                 "appearance" => SettingsSection.Appearance,
+                "activation" => SettingsSection.Activation,
                 "about" => SettingsSection.About,
                 _ => SettingsSection.Root
             };
@@ -59,6 +61,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         _ = RefreshThemeGateAsync();
         // 重新进入设置页时若正停在「关于」，刷新鸣谢（有 60 秒缓存，不会每次都请求）。
         if (_section == SettingsSection.About) _ = LoadCreditsAsync(force: false);
+        if (_section == SettingsSection.Activation) _ = ActivationHost.OnShownAsync();
         return Task.CompletedTask;
     }
 
@@ -147,6 +150,12 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
                 AccentCombo.Items.Add(item);
                 if (string.Equals(opt.Key, currentKey, StringComparison.OrdinalIgnoreCase)) selected = item;
             }
+            if (unlocked && ThemeService.HasCustomAccent)
+            {
+                var customItem = new ComboBoxItem { Content = "自定义颜色", Tag = "Custom" };
+                AccentCombo.Items.Add(customItem);
+                if (string.Equals(currentKey, "Custom", StringComparison.OrdinalIgnoreCase)) selected = customItem;
+            }
             AccentCombo.SelectedItem = selected ?? (AccentCombo.Items.Count > 0 ? AccentCombo.Items[0] : null);
             AccentCombo.IsEnabled = unlocked;
             AppearancePreviewCard.Opacity = unlocked ? 1.0 : 0.45;
@@ -157,6 +166,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             AppearanceHint.Text = unlocked
                 ? "主题色仅对 MicLauncher 生效；不会更改 Windows 主题或系统强调色。"
                 : "该功能仅向已激活用户开放。";
+            UpdateCustomAppearanceUi();
         }
         finally
         {
@@ -216,6 +226,237 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
     {
         await Task.Yield();
         await _shell.ReloadAfterThemeChangeAsync(sectionTag);
+    }
+
+    // ---------------- 外观 › 自定义强调色（色盘） + 自定义背景图（加密外观包） ----------------
+    private static Windows.UI.Color ParseUiColor(string hex)
+    {
+        var s = (hex ?? "").Trim().TrimStart('#');
+        if (s.Length == 8) s = s[2..];
+        if (s.Length != 6) s = "2F7DE1";
+        try
+        {
+            return Microsoft.UI.ColorHelper.FromArgb(255,
+                Convert.ToByte(s[..2], 16), Convert.ToByte(s[2..4], 16), Convert.ToByte(s[4..6], 16));
+        }
+        catch
+        {
+            return Microsoft.UI.ColorHelper.FromArgb(255, 0x2F, 0x7D, 0xE1);
+        }
+    }
+
+    private static BitmapImage? BitmapFromDataUrl(string dataUrl)
+    {
+        try
+        {
+            var comma = dataUrl.IndexOf(',');
+            if (comma < 0) return null;
+            var bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+            var stream = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(bytes);
+                writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+                writer.FlushAsync().AsTask().GetAwaiter().GetResult();
+            }
+            stream.Seek(0);
+            var bmp = new BitmapImage();
+            bmp.SetSource(stream);
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>按解锁状态 / 已解密的加密外观包刷新色盘色块与背景预览。</summary>
+    private void UpdateCustomAppearanceUi()
+    {
+        try
+        {
+            var unlocked = ThemeService.IsUnlocked;
+            CustomAccentButton.IsEnabled = unlocked;
+            BackgroundPickButton.IsEnabled = unlocked;
+            BackgroundRemoveButton.IsEnabled = unlocked;
+            CustomAccentSwatch.Opacity = unlocked ? 1.0 : 0.45;
+            BackgroundPickButton.Opacity = unlocked ? 1.0 : 0.55;
+            BackgroundRemoveButton.Opacity = unlocked ? 1.0 : 0.55;
+            var hex = ThemeService.CustomAccentHex;
+            CustomAccentHexText.Text = hex.Length > 0 ? hex + " · 自定义" : "尚未设置自定义颜色（可选色盘任意颜色）";
+            CustomAccentSwatch.Background = new SolidColorBrush(ParseUiColor(hex.Length > 0 ? hex : (ThemeService.CurrentKey == "System" ? "#5A5F6A" : "#2F7DE1")));
+            var bg = ThemeService.BackgroundDataUrl;
+            var hasBg = bg.Length > 0;
+            BackgroundRemoveButton.Visibility = hasBg ? Visibility.Visible : Visibility.Collapsed;
+            BackgroundEmptyText.Visibility = hasBg ? Visibility.Collapsed : Visibility.Visible;
+            BackgroundPreview.Source = hasBg ? BitmapFromDataUrl(bg) : null;
+            if (!hasBg) BackgroundStatusText.Text = "";
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("刷新自定义外观 UI 失败", ex);
+        }
+    }
+
+    private async void CustomAccent_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ThemeService.IsUnlocked)
+        {
+            _shell.Toast("外观 · 激活后可用", "请先激活数字许可证。", ToastKind.Info);
+            return;
+        }
+        var current = (ThemeService.CustomAccentHex is { Length: 7 } h) ? h : "#2F7DE1";
+        var picker = new ColorPicker
+        {
+            IsAlphaEnabled = false,
+            IsHexInputVisible = true,
+            IsColorChannelTextInputVisible = true,
+            Color = ParseUiColor(current),
+            MinWidth = 320
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "选择自定义强调色",
+            Content = picker,
+            PrimaryButtonText = "应用",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        var hex = $"#{picker.Color.R:X2}{picker.Color.G:X2}{picker.Color.B:X2}";
+        try
+        {
+            var (ok, err) = await ThemeService.SetCustomAccentAsync(hex);
+            if (!ok)
+            {
+                _shell.Toast("保存自定义颜色失败", err, ToastKind.Error);
+                return;
+            }
+            Save("自定义强调色已更新");
+            await ReloadForThemeChangeAsync("appearance");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("设置自定义强调色失败", ex);
+            _shell.Toast("设置自定义强调色失败", ex.Message, ToastKind.Error);
+        }
+    }
+
+    private async void BackgroundPick_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ThemeService.IsUnlocked)
+        {
+            _shell.Toast("外观 · 激活后可用", "请先激活数字许可证。", ToastKind.Info);
+            return;
+        }
+        try
+        {
+            var picker = new FileOpenPicker
+            {
+                SuggestedStartLocation = PickerLocationId.PicturesLibrary,
+                ViewMode = PickerViewMode.Thumbnail
+            };
+            picker.FileTypeFilter.Add(".png");
+            picker.FileTypeFilter.Add(".jpg");
+            picker.FileTypeFilter.Add(".jpeg");
+            picker.FileTypeFilter.Add(".webp");
+            picker.FileTypeFilter.Add(".bmp");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_shell));
+            var file = await picker.PickSingleFileAsync();
+            if (file is null) return;
+            BackgroundStatusText.Text = "正在压缩并加密背景图…";
+            var bytes = await File.ReadAllBytesAsync(file.Path);
+            if (bytes.Length > 20 * 1024 * 1024)
+            {
+                BackgroundStatusText.Text = "";
+                _shell.Toast("图片太大", "请选择 20MB 以内的图片。", ToastKind.Error);
+                return;
+            }
+            var dataUrl = CompressBackgroundToJpegDataUrl(bytes, 1280, 82);
+            if (dataUrl is null)
+            {
+                BackgroundStatusText.Text = "";
+                _shell.Toast("无法处理图片", "请换一张 PNG / JPG / WebP / BMP 图片重试。", ToastKind.Error);
+                return;
+            }
+            var (ok, err) = await ThemeService.SetBackgroundAsync(dataUrl);
+            if (!ok)
+            {
+                BackgroundStatusText.Text = "";
+                _shell.Toast("保存背景失败", err, ToastKind.Error);
+                return;
+            }
+            Save("自定义背景图已更新（已加密上传并缓存）");
+            UpdateCustomAppearanceUi();
+            BackgroundStatusText.Text = "已应用并加密保存";
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("设置自定义背景失败", ex);
+            BackgroundStatusText.Text = "";
+            _shell.Toast("设置自定义背景失败", ex.Message, ToastKind.Error);
+        }
+    }
+
+    private async void BackgroundRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ThemeService.IsUnlocked) return;
+        try
+        {
+            var (ok, err) = await ThemeService.SetBackgroundAsync(null);
+            if (!ok)
+            {
+                _shell.Toast("移除背景失败", err, ToastKind.Error);
+                return;
+            }
+            Save("已移除自定义背景图");
+            UpdateCustomAppearanceUi();
+            BackgroundStatusText.Text = "已恢复无背景";
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("移除自定义背景失败", ex);
+            _shell.Toast("移除背景失败", ex.Message, ToastKind.Error);
+        }
+    }
+
+    /// <summary>把用户选择的背景图缩放（最大宽 1280）并压成 JPEG 小图 dataURL；失败返回 null。</summary>
+    private static string? CompressBackgroundToJpegDataUrl(byte[] bytes, int maxWidth, long quality)
+    {
+        try
+        {
+            using var msIn = new MemoryStream(bytes);
+            using var img = System.Drawing.Image.FromStream(msIn);
+            var w = img.Width;
+            var h = img.Height;
+            if (w <= 0 || h <= 0) return null;
+            if (w > maxWidth)
+            {
+                h = (int)Math.Round(h * (maxWidth / (double)w));
+                w = maxWidth;
+            }
+            using var bmp = new System.Drawing.Bitmap(w, h);
+            using (var g = System.Drawing.Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(img, 0, 0, w, h);
+            }
+            var codec = Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(), c => c.MimeType == "image/jpeg");
+            if (codec is null) return null;
+            using var encParams = new System.Drawing.Imaging.EncoderParameters(1);
+            encParams.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+            using var msOut = new MemoryStream();
+            bmp.Save(msOut, codec, encParams);
+            var outBytes = msOut.ToArray();
+            if (outBytes.Length > 1_800_000) return null; // 背景小图上限（约 1.8MB，加密包后仍远小于接口上限）
+            return "data:image/jpeg;base64," + Convert.ToBase64String(outBytes);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("压缩背景图失败", ex);
+            return null;
+        }
     }
     // ---------------- 更新 ----------------
     private UpdateInfo? _pendingUpdate;
@@ -726,6 +967,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             "mslogin" => SettingsSection.MsLogin,
             "behavior" => SettingsSection.Behavior,
             "appearance" => SettingsSection.Appearance,
+            "activation" => SettingsSection.Activation,
             "about" => SettingsSection.About,
             _ => SettingsSection.Root
         };
@@ -746,6 +988,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         AnimateIn(CurrentSectionElement());
         // 进入「关于」子页时懒加载鸣谢名单（不阻塞设置页初始化/切换）。
         if (section == SettingsSection.About) _ = LoadCreditsAsync(force: false);
+        if (section == SettingsSection.Activation) _ = ActivationHost.OnShownAsync();
     }
 
     private FrameworkElement CurrentSectionElement() => _section switch
@@ -756,6 +999,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         SettingsSection.MsLogin => MsLoginSection,
         SettingsSection.Behavior => BehaviorSection,
         SettingsSection.Appearance => AppearanceSection,
+        SettingsSection.Activation => ActivationSection,
         SettingsSection.About => AboutSection,
         _ => SettingsRootView
     };
@@ -770,6 +1014,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         MsLoginSection.Visibility = _section == SettingsSection.MsLogin ? Visibility.Visible : Visibility.Collapsed;
         BehaviorSection.Visibility = _section == SettingsSection.Behavior ? Visibility.Visible : Visibility.Collapsed;
         AppearanceSection.Visibility = _section == SettingsSection.Appearance ? Visibility.Visible : Visibility.Collapsed;
+        ActivationSection.Visibility = _section == SettingsSection.Activation ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = _section == SettingsSection.About ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -788,6 +1033,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             SettingsSection.MsLogin => "Microsoft 登录",
             SettingsSection.Behavior => "行为",
             SettingsSection.Appearance => "外观",
+            SettingsSection.Activation => "激活",
             SettingsSection.About => "关于",
             _ => ""
         };
@@ -886,7 +1132,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             return;
         }
 
-        // 按类型分组：开发者 → 测试人员 → 赞助者 → 特别鸣谢；每个名字旁带对应纯色钩子（+可选小头像）。
+        // 按类型分组：开发者 → 服主 → 赞助者 → 测试人员 → 特别鸣谢；每个名字旁带对应 SVG 钩子（+可选小头像；服主金钩旁带小图标）。
         foreach (var kind in CreditsService.KindOrder)
         {
             var group = items.Where(x => x.Kind == kind).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
@@ -947,12 +1193,46 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         });
         row.Children.Add(new Image
         {
-            Source = new BitmapImage(new Uri(CreditsService.KindHookUri(kind))),
+            Source = new SvgImageSource(new Uri(CreditsService.KindHookUri(kind))),
             Width = 17,
             Height = 17,
             Stretch = Stretch.Uniform,
             VerticalAlignment = VerticalAlignment.Center
         });
+        // 服主：金钩旁可带小图标（账号中心上传 / 推荐服务器元数据回填的 64×64 小图）。
+        if (kind == "owner")
+        {
+            var iconUrl = (item.IconUrl ?? "").Trim();
+            if (iconUrl.Length > 0)
+            {
+                var uriText = iconUrl.StartsWith("//", StringComparison.Ordinal) ? "https:" + iconUrl
+                    : iconUrl.StartsWith("/", StringComparison.Ordinal) ? "https://www.miclauncher.cn" + iconUrl
+                    : iconUrl;
+                if (Uri.TryCreate(uriText, UriKind.Absolute, out var iconUri) &&
+                    (iconUri.Scheme == Uri.UriSchemeHttp || iconUri.Scheme == Uri.UriSchemeHttps))
+                {
+                    try
+                    {
+                        row.Children.Add(new Border
+                        {
+                            Width = 18,
+                            Height = 18,
+                            CornerRadius = new CornerRadius(5),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Background = new ImageBrush
+                            {
+                                ImageSource = new BitmapImage(iconUri),
+                                Stretch = Stretch.UniformToFill
+                            }
+                        });
+                    }
+                    catch (Exception)
+                    {
+                        // 小图标加载失败：不影响名字与钩子展示
+                    }
+                }
+            }
+        }
         ToolTipService.SetToolTip(row, CreditsService.KindLabel(kind) + " · " + item.Name);
         return row;
     }

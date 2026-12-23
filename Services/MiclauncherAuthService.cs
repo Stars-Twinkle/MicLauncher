@@ -8,16 +8,16 @@ namespace MicLauncher.Services;
 /// <summary>
 /// MicLauncher 账号（auth.miclauncher.cn）登录与账号资料。
 /// 启动器直接与账号站通信（HTTPS JSON API），全程不打开浏览器：
-///   POST /api/login.php    {email,password} → {ok,user} + Set-Cookie: ml_sess=…（.miclauncher.cn 共享会话）
-///   GET  /api/me.php       Cookie: ml_sess=… → {ok,user}
-///   POST /api/profile.php  Cookie: ml_sess=… {display_name, avatar_base64} → 改昵称 / 换头像
-///   POST /api/logout.php   Cookie: ml_sess=… → {ok}
-/// 会话 cookie 经 Windows DPAPI 加密后保存在本机 config.json（不落明文）。
+///   POST /api/login.php    {email,password} → {ok,user} + Set-Cookie: MICCOOKIE=…（账号级长期凭据）
+///   GET  /api/me.php       Cookie: MICCOOKIE=… → {ok,user}
+///   POST /api/profile.php  Cookie: MICCOOKIE=… {display_name, avatar_base64} → 改昵称 / 换头像
+///   POST /api/logout.php   Cookie: MICCOOKIE=… → {ok}（服务端轮换 miccookie，所有端失效）
+/// MICCOOKIE 值（users.miccookie）经 Windows DPAPI 加密后保存在本机 config.json（不落明文）。
 /// </summary>
 public sealed class MiclauncherAuthService
 {
     public const string AuthBaseUrl = "https://auth.miclauncher.cn";
-    private const string CookieName = "ml_sess";
+    private const string CookieName = "MICCOOKIE";
 
     /// <summary>auth API 访问密钥（X-ML-Key）：只有 MicLauncher 启动器与 www 后端持有；Base64 存放避免明文散落。</summary>
     internal static readonly string ApiKey = Encoding.UTF8.GetString(Convert.FromBase64String("YmYzZGQ3NzdkMDI4MTJiZmIzZDJjMWYxYmUwZDhhNWIwYzgzMWZkMDM5ZTIzZDBlZmZmNDllM2UyM2Y4Zjc4ZQ=="));
@@ -47,6 +47,9 @@ public sealed class MiclauncherAuthService
     public bool HasSession => !string.IsNullOrEmpty(_state.Settings.MiclauncherSession);
 
     public bool IsSignedIn => HasSession && !string.IsNullOrEmpty(Email);
+
+    /// <summary>当前登录账号的 MICCOOKIE 明文值（仅内存中用于服主激活码绑定 / 请求头；绝不写入日志）。</summary>
+    public string ActiveMicookie => HasSession ? SecretProtector.Unprotect(_state.Settings.MiclauncherSession) : "";
 
     public sealed record LoginResult(bool Ok, string Email, string? Error);
 
@@ -587,6 +590,22 @@ public sealed class MiclauncherAuthService
     }
     public void ClearLocal()
     {
+        // 账号绑定的许可证随账号退出 / 会话失效而失效：删除本地 license.json 并锁定自定义外观/主题色。
+        // 仅在本机激活、未关联账号（Bound=false）的许可证不受影响，仍可离线使用。
+        try
+        {
+            var local = LicenseService.LoadLocal();
+            if (local is not null && local.Bound)
+            {
+                LicenseService.DeleteLocal();
+                ThemeService.Lock();
+                Log.Info("已退出 MicLauncher 账号：账号绑定的本地许可证已失效，外观已恢复默认。");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("清理账号绑定的本地许可证失败", ex);
+        }
         _state.Settings.MiclauncherEmail = "";
         _state.Settings.MiclauncherDisplayName = "";
         _state.Settings.MiclauncherAvatarUrl = "";
@@ -598,7 +617,7 @@ public sealed class MiclauncherAuthService
         _state.NotifyMiclauncherAuthChanged();
     }
 
-    /// <summary>从 login 响应的 Set-Cookie 里取 ml_sess 值（session_start + regenerate 可能有多条，取最后一条）。</summary>
+    /// <summary>从 login 响应的 Set-Cookie 里取 MICCOOKIE 值。</summary>
     private static string? ExtractSessionCookie(HttpResponseMessage response)
     {
         if (!response.Headers.TryGetValues("Set-Cookie", out var values)) return null;

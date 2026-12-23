@@ -23,6 +23,7 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
     private LocalLicense? _local;
     private bool _busy;
     private bool _refreshing;
+    private bool _needAccountPrompt;
 
     private sealed record ActivatedCode(string Code, ActivateOutcome Outcome);
 
@@ -79,7 +80,7 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
         if (kind.Length > 0)
         {
             var hookUri = LicenseService.KindHookUri(kind);
-            TypeBadgeHook.Source = new BitmapImage(new Uri(hookUri));
+            TypeBadgeHook.Source = new SvgImageSource(new Uri(hookUri));
             TypeBadgeText.Text = LicenseService.KindLabel(kind);
             TypeBadge.Visibility = Visibility.Visible;
             ToolTipService.SetToolTip(TypeBadge, "数字许可证类型：" + LicenseService.KindLabel(kind));
@@ -128,8 +129,39 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
         if (_busy || _refreshing) return;
         var changing = _status != LicenseStatus.NotActivated;
         var act = await ShowCodeDialogAsync(changing);
-        if (act is null) return;
+        if (act is null)
+        {
+            if (_needAccountPrompt)
+            {
+                _needAccountPrompt = false;
+                await ShowOwnerAccountRequiredAsync();
+            }
+            return;
+        }
         await HandleActivatedAsync(act);
+    }
+
+    /// <summary>服主激活码：未登录 / 账号无效时服务端不消耗激活码；这里强制引导先登录或创建账号。</summary>
+    private async Task ShowOwnerAccountRequiredAsync()
+    {
+        var text = new TextBlock
+        {
+            Text = "该激活码为【服主】身份：激活时必须关联 MicLauncher 账户。\n\n当前未登录，激活码未被消耗，仍然有效。\n请先登录 MicLauncher 账户；没有账号请先注册，或用 Microsoft 账号创建账号。\n登录后回到「激活」页，重新输入同一激活码即可直接激活并绑定当前账号。",
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 20
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "服主激活码需要 MicLauncher 账户",
+            Content = text,
+            PrimaryButtonText = "去登录 / 创建账号",
+            CloseButtonText = "稍后",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            await _shell.NavigateToAsync("accounts");
     }
 
     private async void BindAccount_Click(object sender, RoutedEventArgs e)
@@ -275,9 +307,18 @@ public sealed partial class ActivationPage : UserControl, IRefreshablePage
                 // 更改激活码：把当前本地许可证 hash 作为 replaces 传入（首次激活不传）。
                 // 这样即使未关联/未登录，本机旧的已激活码也会被服务端置为「已替换」；已关联场景由后续 attach 新码完成迁移并替换旧码。
                 var replacesHash = changing ? LicenseService.LoadLocal()?.LicenseHash : null;
-                var outcome = await LicenseService.ActivateAsync(code, deviceId, replacesHash);
+                var micookie = _state.MlAuth.IsSignedIn ? _state.MlAuth.ActiveMicookie : "";
+                var outcome = await LicenseService.ActivateAsync(code, deviceId, replacesHash,
+                    micookie.Length > 0 ? micookie : null);
                 if (!outcome.Ok)
                 {
+                    if (string.Equals(outcome.Error, "account_required", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 服主码：未登录/账号无效 → 服务端未消耗激活码；关闭弹窗后引导登录/创建账号。
+                        _needAccountPrompt = true;
+                        dialog.Hide();
+                        return;
+                    }
                     errorText.Text = string.IsNullOrWhiteSpace(outcome.Message) ? "激活失败，请稍后重试。" : outcome.Message;
                     errorText.Visibility = Visibility.Visible;
                     hint.Text = "激活失败，请修改激活码后重试。";

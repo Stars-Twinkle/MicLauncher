@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace MicLauncher.Services;
 
 /// <summary>鸣谢名单条目（GET https://www.miclauncher.cn/api/credits.php）。</summary>
-public sealed record CreditItem(string Name, string Kind, string AvatarUrl);
+public sealed record CreditItem(string Name, string Kind, string AvatarUrl, string IconUrl = "");
 
 /// <summary>
 /// 设置 → 关于 → 鸣谢：公开的鸣谢名单接口。
@@ -13,8 +13,8 @@ public static class CreditsService
 {
     public const string CreditsUrl = "https://www.miclauncher.cn/api/credits.php";
 
-    /// <summary>展示顺序：开发者、测试人员、赞助者、特别鸣谢。</summary>
-    public static readonly string[] KindOrder = { "developer", "tester", "sponsor", "special" };
+    /// <summary>展示顺序：开发者、服主、赞助者、测试人员、特别鸣谢。</summary>
+    public static readonly string[] KindOrder = { "developer", "owner", "sponsor", "tester", "special" };
 
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(60);
     private static readonly object Gate = new();
@@ -24,6 +24,7 @@ public static class CreditsService
     public static string KindLabel(string? kind) => LicenseService.NormalizeKind(kind) switch
     {
         "developer" => "开发者",
+        "owner" => "服主",
         "tester" => "测试人员",
         "sponsor" => "赞助者",
         "special" => "特别鸣谢",
@@ -110,8 +111,10 @@ public static class CreditsService
                         el.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String ? kEl.GetString() : "");
                     var avatar = el.TryGetProperty("avatar_url", out var aEl) && aEl.ValueKind == JsonValueKind.String
                         ? (aEl.GetString() ?? "").Trim() : "";
+                    var icon = el.TryGetProperty("icon_url", out var iEl) && iEl.ValueKind == JsonValueKind.String
+                        ? (iEl.GetString() ?? "").Trim() : "";
                     if (name.Length == 0 || kind.Length == 0) continue;
-                    items.Add(new CreditItem(name, kind, avatar));
+                    items.Add(new CreditItem(name, kind, avatar, icon));
                 }
             }
             return (true, items, "");

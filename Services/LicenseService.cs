@@ -24,7 +24,7 @@ public sealed class LocalLicense
 {
     [JsonPropertyName("license_hash")] public string LicenseHash { get; set; } = "";
     [JsonPropertyName("code")] public string Code { get; set; } = "";
-    /// <summary>许可证类型：developer | tester | sponsor | special（旧本地文件可能缺省，联网校验后回写）。</summary>
+    /// <summary>许可证类型：developer | owner | sponsor | tester | special（旧本地文件可能缺省，联网校验后回写）。</summary>
     [JsonPropertyName("kind")] public string Kind { get; set; } = "";
     [JsonPropertyName("device_id")] public string DeviceId { get; set; } = "";
     [JsonPropertyName("activated_at")] public string ActivatedAt { get; set; } = "";
@@ -177,27 +177,28 @@ public static class LicenseService
 
     // ------------------------------------------------------------------ kind helpers
 
-    /// <summary>规范化许可证类型；只接受 developer | tester | sponsor | special，其余返回空串。</summary>
+    /// <summary>规范化许可证类型；只接受 developer | owner | sponsor | tester | special，其余返回空串。</summary>
     public static string NormalizeKind(string? kind)
     {
         var k = (kind ?? "").Trim().ToLowerInvariant();
-        return k is "developer" or "tester" or "sponsor" or "special" ? k : "";
+        return k is "developer" or "owner" or "sponsor" or "tester" or "special" ? k : "";
     }
 
     public static string KindLabel(string? kind) => NormalizeKind(kind) switch
     {
         "developer" => "开发者",
+        "owner" => "服主",
         "tester" => "测试人员",
         "sponsor" => "赞助者",
         "special" => "特别鸣谢",
         _ => ""
     };
 
-    /// <summary>纯色钩子素材（Assets/Hooks/hook-{kind}.png）；无效类型返回空串。</summary>
+    /// <summary>钩子素材（SVG：Assets/Hooks/hook-{kind}.svg，SvgImageSource 直接加载）；无效类型返回空串。</summary>
     public static string KindHookUri(string? kind)
     {
         var k = NormalizeKind(kind);
-        return k.Length == 0 ? "" : "ms-appx:///Assets/Hooks/hook-" + k + ".png";
+        return k.Length == 0 ? "" : "ms-appx:///Assets/Hooks/hook-" + k + ".svg";
     }
 
     // ------------------------------------------------------------------ api calls
@@ -205,7 +206,8 @@ public static class LicenseService
     /// <summary>激活：POST api /api/license/activate.php。</summary>
     /// <param name="replacesHash">更改激活码时传入当前本地许可证的 license_hash（旧码）；首次激活传 null。
     /// 仅当它是合法的 64 位十六进制 hash 时才随请求发送（服务端据此把旧码置为 replaced）。</param>
-    public static async Task<ActivateOutcome> ActivateAsync(string code, string deviceId, string? replacesHash = null, CancellationToken ct = default)
+    public static async Task<ActivateOutcome> ActivateAsync(string code, string deviceId, string? replacesHash = null,
+        string? micookie = null, CancellationToken ct = default)
     {
         var normalized = NormalizeCode(code);
         if (normalized.Length == 0)
@@ -227,6 +229,9 @@ public static class LicenseService
                 Content = new StringContent(payload, Encoding.UTF8, "application/json")
             };
             request.Headers.TryAddWithoutValidation("X-ML-Key", MiclauncherAuthService.ApiKey);
+            // 服主（owner）激活码：携带当前登录账号的 MICCOOKIE；未登录时服务端返回 account_required 且不消耗激活码。
+            if (!string.IsNullOrWhiteSpace(micookie))
+                request.Headers.TryAddWithoutValidation("X-ML-MICCOOKIE", micookie.Trim());
             using var response = await HttpService.Client.SendAsync(request, ct).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return ParseActivate(body, response.IsSuccessStatusCode, (int)response.StatusCode);
@@ -265,6 +270,7 @@ public static class LicenseService
                     "replaced" => "该激活码已被使用过，无法再次使用。",
                     "used_other_device" => "该激活码已在其他设备上激活，无法在本机使用。请登录已关联该许可证的 MicLauncher 账户。",
                     "bound_other_account" => "该激活码已关联其他 MicLauncher 账户，无法使用。",
+                    "account_required" => "该激活码为服主身份：请先登录 MicLauncher 账户（没有账号请先注册/用 Microsoft 创建）后再激活；激活码未被消耗。",
                     "bad_request" => "激活请求参数有误，请稍后重试。",
                     _ => $"激活失败（HTTP {status}），请稍后重试。"
                 };
