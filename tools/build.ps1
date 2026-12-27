@@ -46,7 +46,7 @@ try {
     & dotnet @dotnetArgs
     if ($LASTEXITCODE -ne 0) { throw "构建失败：$LASTEXITCODE" }
 
-    $exe = Join-Path $repo "bin\x64\$Config\net8.0-windows10.0.19041.0\win-x64\MicLauncher.exe"
+    $exe = Join-Path $repo "bin\x64\$Config\net10.0-windows10.0.19041.0\win-x64\MicLauncher.exe"
     Write-Host "输出：$exe" -ForegroundColor Green
 
     if ($Run) {

@@ -24,7 +24,7 @@ dotnet build MicLauncher.csproj -c Debug -p:Platform=x64
 .\tools\build.ps1 -Run
 ```
 
-只需要 **.NET 8 SDK**，不需要 Visual Studio，也不需要单独安装 Windows SDK。
+只需要 **.NET 10 SDK**，不需要 Visual Studio，也不需要单独安装 Windows SDK。
 
 ## 一句话结论
 
