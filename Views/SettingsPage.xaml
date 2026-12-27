@@ -347,6 +347,32 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="启动时自动检查更新" Style="{StaticResource SettingTitleStyle}" />
+                                <TextBlock Text="默认开启。启动后会检查新版本并弹窗：下载并安装、跳过该版本或暂不安装。关闭后仍可在下方手动检查。" Style="{StaticResource SettingDescriptionStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="AutoUpdateToggle" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center" Toggled="AutoUpdate_Toggled" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource CardStyle}">
+                        <Grid Padding="16,14" ColumnSpacing="18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="启动时显示公告与协议更新" Style="{StaticResource SettingTitleStyle}" />
+                                <TextBlock Text="默认开启。登录后从服务器获取公告；协议更新需选择同意或拒绝，拒绝会退出当前 MicLauncher 账号登录。" Style="{StaticResource SettingDescriptionStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="NoticePopupToggle" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center" Toggled="NoticePopup_Toggled" />
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource CardStyle}">
+                        <Grid Padding="16,14" ColumnSpacing="18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="版本更新" Style="{StaticResource SettingTitleStyle}" />
                                 <TextBlock x:Name="UpdateStatus" Text="尚未检查更新。" Style="{StaticResource SettingDescriptionStyle}" TextWrapping="Wrap" />
                             </StackPanel>

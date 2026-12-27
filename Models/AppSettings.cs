@@ -21,6 +21,12 @@ public sealed class AppSettings
     /// 更新通道：Latest（正式版，默认）/ Beta（官网 = Public Beta 公开测试版；GitHub / 镜像 = 预发布版 Pre-release）。
     /// </summary>
     public string UpdateChannel { get; set; } = "Latest";
+    /// <summary>启动时自动检查更新并弹窗（默认开）；可选下载并安装、跳过该版本、暂不安装。</summary>
+    public bool AutoCheckUpdates { get; set; } = true;
+    /// <summary>启动后显示服务器公告与协议更新（默认开）；协议更新拒绝会退出 MicLauncher 账号登录。</summary>
+    public bool ShowServerNotices { get; set; } = true;
+    /// <summary>自动更新中用户选择“跳过该版本”的版本号；仅跳过该版本，出现更新版本时仍会提示。</summary>
+    public string SkippedUpdateVersion { get; set; } = "";
     public string MsaClientId { get; set; } = "";
     public string MsaProfile { get; set; } = "mic";
     /// <summary>

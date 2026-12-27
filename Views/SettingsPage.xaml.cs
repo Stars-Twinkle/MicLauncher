@@ -95,6 +95,8 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             UpdateChannelCombo.SelectedItem = UpdateChannelCombo.Items.OfType<ComboBoxItem>()
                 .FirstOrDefault(x => (string?)x.Tag == (s.UpdateChannel is "Beta" or "Priority" ? s.UpdateChannel : "Latest"));
             UpdateStatus.Text = $"当前版本 v{AppInfo.Version}。尚未检查更新。";
+            AutoUpdateToggle.IsOn = s.AutoCheckUpdates;
+            NoticePopupToggle.IsOn = s.ShowServerNotices;
 
             HideAfterLaunchToggle.IsOn = s.HideAfterLaunch;
             OverlayEnabledToggle.IsOn = s.OverlayEnabled;
@@ -521,6 +523,20 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             "Priority" => sourceSwitched ? "更新通道：Priority Beta · 抢先版（更新源已切到官网）" : "更新通道：Priority Beta · 抢先版",
             _ => "更新通道：Latest"
         });
+    }
+
+    private void AutoUpdate_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _state.Settings.AutoCheckUpdates = AutoUpdateToggle.IsOn;
+        Save(AutoUpdateToggle.IsOn ? "启动时自动检查更新已开启" : "启动时自动检查更新已关闭");
+    }
+
+    private void NoticePopup_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _state.Settings.ShowServerNotices = NoticePopupToggle.IsOn;
+        Save(NoticePopupToggle.IsOn ? "启动时显示公告与协议更新已开启" : "启动时显示公告与协议更新已关闭");
     }
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e)

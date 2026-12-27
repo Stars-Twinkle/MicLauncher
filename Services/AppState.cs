@@ -20,9 +20,13 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>MicLauncher 账号（auth.miclauncher.cn）登录服务（不经过浏览器）。</summary>
     public MiclauncherAuthService MlAuth { get; }
 
+    /// <summary>服务器公告、协议更新与同意状态回传（需已登录）。</summary>
+    public NoticeService Notices { get; }
+
     public AppState()
     {
         MlAuth = new MiclauncherAuthService(this);
+        Notices = new NoticeService(this);
     }
 
     /// <summary>下载 / 安装 / 启动任务列表，绑定在「下载游戏」页。</summary>

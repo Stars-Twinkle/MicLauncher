@@ -27,6 +27,8 @@ public sealed partial class MainWindow : Window, IDialogService
     private string _currentKey = "";
     private string? _pendingNavigation;
     private bool _syncingSelection;
+    private bool _startupChecksStarted;
+    private bool _startupPromptActive;
     // 每个页面实例的后台刷新去重：慢网络下页面 OnShown 可能耗时很久，绝不能阻塞导航。
     private readonly Dictionary<string, IRefreshablePage> _refreshingPages = new(StringComparer.OrdinalIgnoreCase);
 
@@ -305,6 +307,7 @@ public sealed partial class MainWindow : Window, IDialogService
         await NavigateAsync("home");
         // 许可证服务端校验 → 同步主题色解锁状态（仅已激活用户可解锁/应用主题色；失效则置灰并用系统强调色）。
         _ = SyncThemeAtStartupAsync();
+        _ = RunStartupNoticesAndUpdatesAsync();
     }
 
     /// <summary>设置页重建后要恢复的子页 tag（仅主题色变更重建页面时使用；普通导航为空）。</summary>
@@ -347,6 +350,198 @@ public sealed partial class MainWindow : Window, IDialogService
         catch (Exception ex)
         {
             Log.Warn("启动时同步主题色失败", ex);
+        }
+    }
+
+    /// <summary>启动时依次检查：服务器公告/协议更新 → 自动检查更新。均受设置里的默认开启开关控制，失败只记日志不打扰启动。</summary>
+    private async Task RunStartupNoticesAndUpdatesAsync()
+    {
+        if (_startupChecksStarted) return;
+        _startupChecksStarted = true;
+        try
+        {
+            if (_state.Settings.ShowServerNotices) await CheckServerNoticesAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("启动时检查服务器公告失败", ex);
+        }
+        try
+        {
+            if (_state.Settings.AutoCheckUpdates) await CheckStartupUpdateAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("启动时自动检查更新失败", ex);
+        }
+    }
+
+    private async Task CheckServerNoticesAsync()
+    {
+        if (!_state.MlAuth.IsSignedIn || _startupPromptActive) return;
+        _startupPromptActive = true;
+        try
+        {
+            var notices = await _state.Notices.GetPendingAsync();
+            foreach (var notice in notices)
+            {
+                if (!_state.MlAuth.IsSignedIn) break;
+                var isAgreement = notice.Type == "agreement";
+                var content = new StackPanel { Spacing = 12, MaxWidth = 540 };
+                var body = new TextBlock { Text = string.IsNullOrWhiteSpace(notice.Body) ? notice.Title : notice.Body, TextWrapping = TextWrapping.Wrap, LineHeight = 22 };
+                content.Children.Add(new ScrollViewer { Content = body, MaxHeight = 340, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+                if (isAgreement)
+                {
+                    var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                    links.Children.Add(new HyperlinkButton { Content = "查看《用户服务协议》", NavigateUri = new Uri("https://www.miclauncher.cn/terms") });
+                    links.Children.Add(new HyperlinkButton { Content = "查看《隐私政策》", NavigateUri = new Uri("https://www.miclauncher.cn/privacy") });
+                    content.Children.Add(links);
+                }
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = RootGrid.XamlRoot,
+                    Title = string.IsNullOrWhiteSpace(notice.Title) ? (isAgreement ? "用户协议与隐私政策更新" : "MicLauncher 公告") : notice.Title,
+                    Content = content,
+                    DefaultButton = ContentDialogButton.Primary
+                };
+                if (isAgreement)
+                {
+                    dialog.PrimaryButtonText = "同意并继续";
+                    dialog.CloseButtonText = "拒绝并退出账号";
+                }
+                else
+                {
+                    dialog.PrimaryButtonText = "我知道了";
+                }
+                var result = await dialog.ShowAsync();
+                if (isAgreement)
+                {
+                    if (result == ContentDialogResult.Primary)
+                    {
+                        var ok = await _state.Notices.AgreeAsync(notice.Key);
+                        if (!ok)
+                        {
+                            await ShowMessageAsync("暂时无法记录同意", "服务器暂时不可用，未能记录你对新版协议的同意。请检查网络后重新启动 MicLauncher 再试。", "知道了");
+                            return;
+                        }
+                        Log.Info($"已同意协议更新：{notice.Key}（terms={notice.TermsVersion}, privacy={notice.PrivacyVersion}）");
+                    }
+                    else
+                    {
+                        await _state.Notices.RejectAsync(notice.Key);
+                        await _state.MlAuth.LogoutAsync();
+                        Log.Info($"用户拒绝协议更新并退出 MicLauncher 账号：{notice.Key}");
+                        Toast("已退出 MicLauncher 账号", "你拒绝了更新后的协议，已退出当前账号登录。重新登录后需先同意新版协议。", ToastKind.Info);
+                        return;
+                    }
+                }
+                else
+                {
+                    if (!await _state.Notices.AcknowledgeAsync(notice.Key))
+                        Log.Warn($"公告已读状态回传失败：{notice.Key}");
+                }
+            }
+        }
+        finally
+        {
+            _startupPromptActive = false;
+        }
+    }
+
+    private async Task CheckStartupUpdateAsync()
+    {
+        if (_startupPromptActive) return;
+        _startupPromptActive = true;
+        try
+        {
+            var info = await _state.Updates.CheckAsync();
+            if (info is null) return;
+            var skipped = (_state.Settings.SkippedUpdateVersion ?? "").Trim().TrimStart('v', 'V');
+            var available = info.Version.Trim().TrimStart('v', 'V');
+            if (skipped.Length > 0 && string.Equals(skipped, available, StringComparison.OrdinalIgnoreCase)) return;
+            var content = new StackPanel { Spacing = 10, MaxWidth = 560 };
+            content.Children.Add(new TextBlock { Text = $"当前版本 v{AppInfo.Version}，发现新版本 v{available}。", TextWrapping = TextWrapping.Wrap });
+            if (!string.IsNullOrWhiteSpace(info.Notes))
+            {
+                content.Children.Add(new ScrollViewer
+                {
+                    Content = new TextBlock { Text = info.Notes.Trim(), TextWrapping = TextWrapping.Wrap, LineHeight = 21 },
+                    MaxHeight = 300, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+                });
+            }
+            content.Children.Add(new TextBlock
+            {
+                Text = "下载并安装：下载完成后关闭 MicLauncher 并运行安装程序。\r\n跳过该版本：以后不再提示这个版本（更新版本仍会提醒）。\r\n暂不安装：本次不更新，下次启动仍会检查。",
+                TextWrapping = TextWrapping.Wrap, FontSize = 12.5, Opacity = 0.78, LineHeight = 20
+            });
+            var dialog = new ContentDialog
+            {
+                XamlRoot = RootGrid.XamlRoot,
+                Title = $"发现新版本 v{available}",
+                Content = content,
+                PrimaryButtonText = "下载并安装",
+                SecondaryButtonText = "跳过该版本",
+                CloseButtonText = "暂不安装",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.Secondary)
+            {
+                _state.Settings.SkippedUpdateVersion = available;
+                _state.Config.Save();
+                Log.Info($"用户跳过更新版本：{available}");
+                Toast("已跳过该版本", $"v{available} 不再提示；以后发布更新版本时仍会提醒。", ToastKind.Info);
+                return;
+            }
+            if (result == ContentDialogResult.Primary) await DownloadAndInstallUpdateAsync(info);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("启动时检查更新失败", ex);
+        }
+        finally
+        {
+            _startupPromptActive = false;
+        }
+    }
+
+    private async Task DownloadAndInstallUpdateAsync(UpdateInfo info)
+    {
+        var task = ShowTaskProgress($"正在下载更新 {info.Version}", cancelable: true, "正在准备…");
+        var progress = new Progress<InstallProgress>(p =>
+        {
+            var percent = Math.Clamp((int)Math.Round(p.Fraction * 100), 0, 100);
+            task.Report(p.Stage, percent, p.Detail);
+        });
+        try
+        {
+            var path = await _state.Updates.DownloadInstallerAsync(info, progress, task.Token);
+            task.Complete("更新已下载", Path.GetFileName(path));
+            var confirmed = await ConfirmAsync("安装更新",
+                $"安装包已下载：{Path.GetFileName(path)}\r\n\r\n继续后将关闭当前启动器并运行安装程序，安装位置会沿用上一次的选择。",
+                "关闭并安装");
+            if (!confirmed) return;
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            Log.Info($"已启动更新安装程序：{path}");
+            Application.Current.Exit();
+        }
+        catch (OperationCanceledException)
+        {
+            task.Hide();
+            _state.Updates.CleanupPartial();
+            Toast("已取消更新", "已删除未完成的安装包。", ToastKind.Info);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("启动时下载更新失败", ex);
+            task.Fail($"下载更新失败：{ex.Message}", async () =>
+            {
+                task.Hide();
+                await DownloadAndInstallUpdateAsync(info);
+            });
         }
     }
 
