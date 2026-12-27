@@ -115,7 +115,6 @@ public sealed partial class OverlayWindow : Window
 
             // 始终作为隐藏任务栏 / Alt+Tab 的置顶工具窗口，且只在游戏启动后存在。
             OverlayNative.MakeToolWindowTopMost(_hwnd);
-            OverlayNative.TryRoundCorners(_hwnd);
             OverlayNative.SetWindowSubclass(_hwnd, _subclassProc, new UIntPtr(1), IntPtr.Zero);
             RegisterGlobalHotkey();
         }
@@ -225,10 +224,11 @@ public sealed partial class OverlayWindow : Window
         var h = DefaultHeight;
         if (_gameHwnd != IntPtr.Zero && OverlayNative.TryGetClientRectOnScreen(_gameHwnd, out var client))
         {
-            w = Math.Clamp(client.Width - 12, 760, 1000);
-            h = Math.Clamp(client.Height - 12, 420, 640);
-            x = client.Left + (client.Width - w) / 2;
-            y = client.Top + (client.Height - h) / 2;
+            // Steam 式覆盖层：铺满整个游戏客户区（窗口化 / 无边框全屏）。
+            x = client.Left;
+            y = client.Top;
+            w = client.Width;
+            h = client.Height;
         }
         else
         {
@@ -236,10 +236,10 @@ public sealed partial class OverlayWindow : Window
             {
                 var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
                 var work = display.WorkArea;
-                w = Math.Min(DefaultWidth, Math.Max(720, work.Width - 40));
-                h = Math.Min(DefaultHeight, Math.Max(420, work.Height - 40));
-                x = work.X + (work.Width - w) / 2;
-                y = work.Y + (work.Height - h) / 2;
+                w = work.Width;
+                h = work.Height;
+                x = work.X;
+                y = work.Y;
             }
             catch
             {
@@ -276,6 +276,7 @@ public sealed partial class OverlayWindow : Window
             if (_visible && _gameHwnd != IntPtr.Zero)
             {
                 var fg = OverlayNative.GetForegroundWindow();
+                PositionPanel();
                 if (fg != _hwnd && fg != _gameHwnd)
                 {
                     HidePanel();
@@ -351,7 +352,7 @@ public sealed partial class OverlayWindow : Window
         OpenLogButton.IsEnabled = !string.IsNullOrWhiteSpace(_ctx.LogPath) && File.Exists(_ctx.LogPath);
         QuickActionStatusText.Text = "";
         UpdateHotkeyUi();
-        SetSection(overview: true);
+        ShowSection(music: false);
     }
 
     private void UpdateElapsed()
@@ -368,18 +369,28 @@ public sealed partial class OverlayWindow : Window
         }
     }
 
-    private void SetSection(bool overview)
+    private bool _syncingNavSelection;
+
+    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        OverviewPane.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
-        MusicPane.Visibility = overview ? Visibility.Collapsed : Visibility.Visible;
-        var selected = new SolidColorBrush(ColorHelper.FromArgb(0x26, 0x56, 0xC4, 0x6A));
-        var transparent = new SolidColorBrush(Colors.Transparent);
-        OverviewNavButton.Background = overview ? selected : transparent;
-        MusicNavButton.Background = overview ? transparent : selected;
+        if (_syncingNavSelection) return;
+        var tag = (args.SelectedItemContainer as NavigationViewItem)?.Tag as string;
+        if (tag == "music") ShowSection(music: true);
+        else if (tag == "overview") ShowSection(music: false);
     }
 
-    private void OverviewNav_Click(object sender, RoutedEventArgs e) => SetSection(overview: true);
-    private void MusicNav_Click(object sender, RoutedEventArgs e) => SetSection(overview: false);
+    private void ShowSection(bool music)
+    {
+        OverviewPane.Visibility = music ? Visibility.Collapsed : Visibility.Visible;
+        MusicPane.Visibility = music ? Visibility.Visible : Visibility.Collapsed;
+        var want = music ? MusicNavItem : OverviewNavItem;
+        if (!ReferenceEquals(NavView.SelectedItem, want))
+        {
+            _syncingNavSelection = true;
+            NavView.SelectedItem = want;
+            _syncingNavSelection = false;
+        }
+    }
 
     private static void OpenUrl(string url)
     {
@@ -487,6 +498,7 @@ public sealed partial class OverlayWindow : Window
         var dialog = new ContentDialog
         {
             XamlRoot = RootGrid.XamlRoot,
+            RequestedTheme = ElementTheme.Dark,
             Title = "退出网易云音乐账号",
             Content = new TextBlock { Text = "退出后需要重新扫码登录；当前播放不会被中断。", TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = "退出登录",
@@ -543,6 +555,7 @@ public sealed partial class OverlayWindow : Window
             var dialog = new ContentDialog
             {
                 XamlRoot = RootGrid.XamlRoot,
+                RequestedTheme = ElementTheme.Dark,
                 Title = "网易云音乐扫码登录",
                 Content = panel,
                 CloseButtonText = "关闭",
@@ -694,17 +707,23 @@ public sealed partial class OverlayWindow : Window
         _searching = true;
         MusicSearchButton.IsEnabled = false;
         MusicStatusText.Text = $"正在搜索「{keyword}」…";
+        MusicEmptyHint.Text = "正在搜索…";
+        MusicEmptyHint.Visibility = Visibility.Visible;
+        MusicResultsList.Items.Clear();
         try
         {
             var list = await _music.SearchSongsAsync(keyword, 30);
             _searchResults.Clear();
             _searchResults.AddRange(list);
             PopulateMusicResults();
+            if (list.Count == 0) MusicEmptyHint.Text = $"没有找到与「{keyword}」相关的歌曲。";
             MusicStatusText.Text = list.Count == 0 ? $"没有找到与「{keyword}」相关的歌曲。" : $"找到 {list.Count} 首歌，点击任意结果即可播放。";
         }
         catch (Exception ex)
         {
             MusicStatusText.Text = "搜索失败：" + ex.Message;
+            MusicEmptyHint.Text = "搜索失败，请稍后重试。";
+            MusicEmptyHint.Visibility = Visibility.Visible;
         }
         finally
         {
@@ -729,14 +748,14 @@ public sealed partial class OverlayWindow : Window
             {
                 Text = string.IsNullOrWhiteSpace(track.Album) ? track.Artists : $"{track.Artists} · {track.Album}",
                 FontSize = 10.5,
-                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9)),
+                Opacity = 0.65,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
             var time = new TextBlock
             {
                 Text = FormatTime(track.DurationMs / 1000.0),
                 FontSize = 10.5,
-                Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0x8B, 0x98, 0xA9)),
+                Opacity = 0.65,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(10, 0, 4, 0)
             };
@@ -757,6 +776,7 @@ public sealed partial class OverlayWindow : Window
                 Padding = new Thickness(6, 1, 6, 1)
             });
         }
+        MusicEmptyHint.Visibility = _searchResults.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void MusicResultsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
