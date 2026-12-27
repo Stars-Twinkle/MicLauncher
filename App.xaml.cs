@@ -40,11 +40,19 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        // 伴生悬浮面板：同一个 MicLauncher.exe，带 --overlay 启动时只创建 Overlay 窗口。
+        // 伴生悬浮面板：同一个 MicLauncher.exe，只有游戏成功启动后由 OverlayLauncher 以 --overlay --game-pid 拉起。
         // 必须在单实例锁之前分流：主启动器通常还在运行（最小化），两个进程职责不同、不共享 config 写入。
-        var overlayContext = OverlayLaunchContext.TryParse(Environment.GetCommandLineArgs());
-        if (overlayContext is not null)
+        // 缺少有效游戏 PID 时直接退出，确保不启动游戏就不会有悬浮面板进程/热键/窗口。
+        var commandLine = Environment.GetCommandLineArgs();
+        if (OverlayLaunchContext.HasOverlayFlag(commandLine))
         {
+            var overlayContext = OverlayLaunchContext.TryParse(commandLine);
+            if (overlayContext is null)
+            {
+                Log.Warn("悬浮面板必须随游戏启动（缺少有效 --game-pid），本次 --overlay 启动已退出。");
+                Exit();
+                return;
+            }
             try
             {
                 OverlayShell = new OverlayWindow(overlayContext);

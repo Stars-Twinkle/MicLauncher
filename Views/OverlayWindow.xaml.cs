@@ -32,7 +32,6 @@ public sealed partial class OverlayWindow : Window
     private const int DefaultHeight = 600;
 
     private readonly OverlayLaunchContext _ctx;
-    private readonly bool _freestanding;
     private IntPtr _hwnd;
     private IntPtr _gameHwnd;
     private Process? _gameProcess;
@@ -62,7 +61,6 @@ public sealed partial class OverlayWindow : Window
     public OverlayWindow(OverlayLaunchContext context)
     {
         _ctx = context;
-        _freestanding = context.GamePid <= 0;
         InitializeComponent();
         _subclassProc = HotkeySubclassProc;
         _hwnd = WindowNative.GetWindowHandle(this);
@@ -115,17 +113,8 @@ public sealed partial class OverlayWindow : Window
             AppWindow.MoveAndResize(new RectInt32(-32000, -32000, DefaultWidth, DefaultHeight));
             AppWindow.Closing += OverlayWindow_Closing;
 
-            if (_freestanding)
-            {
-                // 调试/预览模式：保持为普通顶层窗口，便于桌面工具枚举与观察；
-                // 随游戏启动的正式 Overlay 才隐藏任务栏与 Alt+Tab 入口。
-                OverlayNative.SetWindowPos(_hwnd, OverlayNative.HwndTopMost, 0, 0, 0, 0,
-                    OverlayNative.SwpNoMove | OverlayNative.SwpNoSize | OverlayNative.SwpNoActivate | OverlayNative.SwpNoOwnerZOrder);
-            }
-            else
-            {
-                OverlayNative.MakeToolWindowTopMost(_hwnd);
-            }
+            // 始终作为隐藏任务栏 / Alt+Tab 的置顶工具窗口，且只在游戏启动后存在。
+            OverlayNative.MakeToolWindowTopMost(_hwnd);
             OverlayNative.TryRoundCorners(_hwnd);
             OverlayNative.SetWindowSubclass(_hwnd, _subclassProc, new UIntPtr(1), IntPtr.Zero);
             RegisterGlobalHotkey();
@@ -181,15 +170,8 @@ public sealed partial class OverlayWindow : Window
         UpdatePlaybackUi();
         UpdateElapsed();
         _ = RefreshNetEaseAccountAsync();
-        if (_freestanding)
-        {
-            // 无 --game-pid 时（开发/调试或手动启动）直接展示面板，便于预览。
-            DispatcherQueue.TryEnqueue(ShowPanel);
-        }
-        else
-        {
-            OverlayNative.ShowWindow(_hwnd, OverlayNative.SwHide);
-        }
+        // 启动后先隐藏；用户按热键才显示。
+        OverlayNative.ShowWindow(_hwnd, OverlayNative.SwHide);
     }
 
     private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -214,7 +196,7 @@ public sealed partial class OverlayWindow : Window
     private void ShowPanel()
     {
         if (_closing) return;
-        if (!_freestanding && _gameHwnd == IntPtr.Zero) _gameHwnd = OverlayNative.FindGameWindow(_ctx.GamePid);
+        if (_gameHwnd == IntPtr.Zero) _gameHwnd = OverlayNative.FindGameWindow(_ctx.GamePid);
         PositionPanel();
         OverlayNative.ShowWindow(_hwnd, OverlayNative.ShowNormal);
         Activate();
@@ -284,26 +266,23 @@ public sealed partial class OverlayWindow : Window
         if (_closing) return;
         try
         {
-            if (!_freestanding)
+            if (!IsGameProcessAlive())
             {
-                if (!IsGameProcessAlive())
+                CloseOverlay("游戏进程已退出");
+                return;
+            }
+            if (_gameHwnd == IntPtr.Zero || !OverlayNative.IsWindow(_gameHwnd))
+                _gameHwnd = OverlayNative.FindGameWindow(_ctx.GamePid);
+            if (_visible && _gameHwnd != IntPtr.Zero)
+            {
+                var fg = OverlayNative.GetForegroundWindow();
+                if (fg != _hwnd && fg != _gameHwnd)
                 {
-                    CloseOverlay("游戏进程已退出");
-                    return;
+                    HidePanel();
                 }
-                if (_gameHwnd == IntPtr.Zero || !OverlayNative.IsWindow(_gameHwnd))
-                    _gameHwnd = OverlayNative.FindGameWindow(_ctx.GamePid);
-                if (_visible && _gameHwnd != IntPtr.Zero)
+                else if (fg == _gameHwnd && DateTime.UtcNow < _forceForegroundUntil)
                 {
-                    var fg = OverlayNative.GetForegroundWindow();
-                    if (fg != _hwnd && fg != _gameHwnd)
-                    {
-                        HidePanel();
-                    }
-                    else if (fg == _gameHwnd && DateTime.UtcNow < _forceForegroundUntil)
-                    {
-                        OverlayNative.SetForegroundWindow(_hwnd);
-                    }
+                    OverlayNative.SetForegroundWindow(_hwnd);
                 }
             }
             UpdateElapsed();

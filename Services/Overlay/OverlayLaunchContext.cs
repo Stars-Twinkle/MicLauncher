@@ -22,10 +22,17 @@ public sealed class OverlayLaunchContext
     public DateTimeOffset StartedAt =>
         StartedAtUnix > 0 ? DateTimeOffset.FromUnixTimeSeconds(StartedAtUnix) : DateTimeOffset.UtcNow;
 
-    /// <summary>不是以 --overlay 启动时返回 null（正常启动器主窗口流程）。</summary>
+    /// <summary>命令行是否带 --overlay（由 OverlayLauncher 在游戏成功启动后拉起时传入）。</summary>
+    public static bool HasOverlayFlag(string[] args) =>
+        args.Any(a => string.Equals(a, "--overlay", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// 仅当带 --overlay 且带有效 --game-pid 时返回上下文；否则返回 null。
+    /// 悬浮面板只能随实际启动的游戏进程启用，不存在无游戏 PID 的桌面预览模式。
+    /// </summary>
     public static OverlayLaunchContext? TryParse(string[] args)
     {
-        if (!args.Any(a => string.Equals(a, "--overlay", StringComparison.OrdinalIgnoreCase))) return null;
+        if (!HasOverlayFlag(args)) return null;
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 1; i < args.Length; i++)
         {
@@ -42,6 +49,7 @@ public sealed class OverlayLaunchContext
         }
         string Get(string key) => map.TryGetValue(key, out var v) ? v : "";
         var pid = int.TryParse(Get("--game-pid"), out var p) && p > 0 ? p : 0;
+        if (pid <= 0) return null;
         var started = long.TryParse(Get("--started-at"), out var s) && s > 0 ? s : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         return new OverlayLaunchContext
         {
