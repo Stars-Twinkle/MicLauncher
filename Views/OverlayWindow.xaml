@@ -7,7 +7,8 @@
         WinUI 3 原生游戏内悬浮面板：全游戏窗口覆盖 + 亚克力背景 + 顶部横向 NavigationView 标签栏
         （Steam Overlay 式布局）。所有文字/控件使用 WinUI Fluent 主题资源，不写死配色。
     -->
-    <Grid x:Name="RootGrid" RequestedTheme="Dark" Background="#FF0A0E15" IsTabStop="True" KeyDown="RootGrid_KeyDown">
+    <!-- 半透明暗遮罩：叠在 DesktopAcrylicBackdrop（游戏画面模糊）之上，游戏仍隐约可见。 -->
+    <Grid x:Name="RootGrid" RequestedTheme="Dark" Background="#B8080C14" IsTabStop="True" KeyDown="RootGrid_KeyDown">
 
         <NavigationView
             x:Name="NavView"

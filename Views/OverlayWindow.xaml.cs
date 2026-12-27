@@ -100,6 +100,8 @@ public sealed partial class OverlayWindow : Window
     {
         try
         {
+            // 原生桌面亚克力 + XAML 半透明暗遮罩：覆盖在游戏上方，保留模糊的游戏背景。
+            SystemBackdrop = new DesktopAcrylicBackdrop();
             var presenter = OverlappedPresenter.CreateForContextMenu();
             presenter.IsResizable = false;
             presenter.IsMaximizable = false;
