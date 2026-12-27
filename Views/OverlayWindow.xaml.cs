@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI;
+using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -101,8 +102,16 @@ public sealed partial class OverlayWindow : Window
         try
         {
             // 原生桌面亚克力 + XAML 半透明暗遮罩：覆盖在游戏上方，保留模糊的游戏背景。
-            SystemBackdrop = new DesktopAcrylicBackdrop();
-            var presenter = OverlappedPresenter.CreateForContextMenu();
+            // 旧系统不支持桌面亚克力时退回不透明深色，保证内容可读。
+            if (DesktopAcrylicController.IsSupported())
+            {
+                SystemBackdrop = new DesktopAcrylicBackdrop();
+            }
+            else
+            {
+                RootGrid.Background = new SolidColorBrush(ColorHelper.FromArgb(255, 0x0A, 0x0E, 0x15));
+            }
+            var presenter = OverlappedPresenter.CreateForToolWindow();
             presenter.IsResizable = false;
             presenter.IsMaximizable = false;
             presenter.IsMinimizable = false;
