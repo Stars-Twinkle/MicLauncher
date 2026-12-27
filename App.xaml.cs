@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using MicLauncher.Services;
+using MicLauncher.Views;
 
 namespace MicLauncher;
 
@@ -7,6 +8,7 @@ public partial class App : Application
 {
     public static AppState State { get; private set; } = null!;
     public static MainWindow? Shell { get; private set; }
+    public static OverlayWindow? OverlayShell { get; private set; }
 
     /// <summary>
     /// 单实例锁。两个实例同时运行会各自全量写 <c>data/config.json</c>，
@@ -38,6 +40,24 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
+        // 伴生悬浮面板：同一个 MicLauncher.exe，带 --overlay 启动时只创建 Overlay 窗口。
+        // 必须在单实例锁之前分流：主启动器通常还在运行（最小化），两个进程职责不同、不共享 config 写入。
+        var overlayContext = OverlayLaunchContext.TryParse(Environment.GetCommandLineArgs());
+        if (overlayContext is not null)
+        {
+            try
+            {
+                OverlayShell = new OverlayWindow(overlayContext);
+                OverlayShell.Activate();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("启动悬浮面板失败", ex);
+                Exit();
+            }
+            return;
+        }
+
         var uiQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         // 已经有一个实例在跑：直接退出，避免两个进程互相覆盖 config.json。
         // Debug 构建使用独立锁名：开发时可与已安装的正式版同时运行（各自使用各自的 data 目录），互不干扰。

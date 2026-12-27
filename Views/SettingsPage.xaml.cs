@@ -97,6 +97,7 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             UpdateStatus.Text = $"当前版本 v{AppInfo.Version}。尚未检查更新。";
 
             HideAfterLaunchToggle.IsOn = s.HideAfterLaunch;
+            OverlayEnabledToggle.IsOn = s.OverlayEnabled;
             CommunityFuzzyToggle.IsOn = s.CommunityFuzzySearch;
             CommunityTranslateToggle.IsOn = s.CommunityChineseToEnglish;
             UpdateJavaDescription();
@@ -845,6 +846,13 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         if (_loading) return;
         _state.Settings.HideAfterLaunch = HideAfterLaunchToggle.IsOn;
         Save("启动行为已更新");
+    }
+
+    private void OverlayEnabled_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _state.Settings.OverlayEnabled = OverlayEnabledToggle.IsOn;
+        Save(OverlayEnabledToggle.IsOn ? "游戏内悬浮面板已开启" : "游戏内悬浮面板已关闭");
     }
 
     private void CommunityFuzzy_Toggled(object sender, RoutedEventArgs e)

@@ -411,6 +411,19 @@
                             <ToggleSwitch x:Name="HideAfterLaunchToggle" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center" Toggled="HideAfterLaunch_Toggled" />
                         </Grid>
                     </Border>
+                    <Border Style="{StaticResource CardStyle}">
+                        <Grid Padding="16,14" ColumnSpacing="18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="游戏内悬浮面板（WinUI 原生）" Style="{StaticResource SettingTitleStyle}" />
+                                <TextBlock Text="启动游戏后按 Shift+Tab 呼出：显示当前服务器、账号与快捷入口，并可播放网易云音乐。关闭/隐藏面板不会停止音乐播放；独占全屏下无法覆盖。" Style="{StaticResource SettingDescriptionStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="OverlayEnabledToggle" Grid.Column="1" OnContent="开" OffContent="关" VerticalAlignment="Center" Toggled="OverlayEnabled_Toggled" />
+                        </Grid>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
             <!-- 子页：外观（主题色；仅已激活用户可用 —— 未激活时入口置灰、不可进入/不可选择） -->

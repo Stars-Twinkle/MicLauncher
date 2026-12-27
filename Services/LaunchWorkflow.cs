@@ -144,11 +144,22 @@ public static class LaunchWorkflow
             var result = await state.Launcher.LaunchAsync(version, account, reporter, task.Token, serverAddress);
             state.MarkPlayed(version);
             if (server is not null && serverAddress is not null) state.MarkServerPlayed(server, serverAddress);
+
+            // 游戏成功启动后拉起 WinUI 原生悬浮面板（同一个 exe 的 --overlay 模式，独立进程）。
+            // 传入游戏 PID 让 Overlay 跟踪游戏窗口并在游戏退出时自动结束。
+            var overlayStarted = false;
+            if (state.Settings.OverlayEnabled)
+            {
+                overlayStarted = OverlayLauncher.TryStart(state, version, account, server, serverAddress, result, out var overlayError);
+                if (!overlayStarted) Log.Warn("悬浮面板未启动：" + overlayError);
+            }
+
             task.Complete("游戏已启动", $"日志：{result.LogPath}");
             var joinText = server is not null && serverAddress is not null
                 ? $" · 正在进入 {server.Name}（{serverAddress.DisplayLabel}）"
                 : "";
-            shell.Toast("Minecraft 已启动", $"{version.DisplayName}{joinText} · {result.JavaPath}", ToastKind.Success);
+            var overlayText = overlayStarted ? $" · 游戏内按 {OverlayLauncher.HotkeyLabel} 打开悬浮面板" : "";
+            shell.Toast("Minecraft 已启动", $"{version.DisplayName}{joinText}{overlayText} · {result.JavaPath}", ToastKind.Success);
             shell.MinimizeAfterLaunch();
             return true;
         }

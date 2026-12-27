@@ -36,6 +36,8 @@ public sealed class AppSettings
     public string AppearanceVaultCache { get; set; } = "";
     public string JvmArguments { get; set; } = "";
     public bool HideAfterLaunch { get; set; } = true;
+    /// <summary>启动游戏后拉起 WinUI 原生悬浮面板；关闭/隐藏面板不会停止其中的网易云音乐播放。</summary>
+    public bool OverlayEnabled { get; set; } = true;
     public bool ShowSnapshots { get; set; } = false;
     /// <summary>社区搜索：拼写纠错 / 前缀补全等模糊匹配（默认开）。</summary>
     public bool CommunityFuzzySearch { get; set; } = true;
