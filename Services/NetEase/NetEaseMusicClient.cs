@@ -24,7 +24,7 @@ namespace MicLauncher.Services;
 /// 异常：接口/网络/解析错误统一为 <see cref="NetEaseApiException"/>（中文消息）；
 /// 调用方取消时抛出 <see cref="OperationCanceledException"/>，不会被吞掉。
 /// </summary>
-public sealed class NetEaseMusicClient : IDisposable
+public sealed partial class NetEaseMusicClient : IDisposable
 {
     private static readonly string[] DefaultPlayLevels = { "exhigh", "higher", "standard" };
 
@@ -68,8 +68,7 @@ public sealed class NetEaseMusicClient : IDisposable
         CancellationToken ct = default)
     {
         ThrowIfDisposed();
-        if (string.IsNullOrWhiteSpace(keyword)) throw new ArgumentException("搜索关键词不能为空。", nameof(keyword));
-        if (limit < 1 || limit > 100) throw new ArgumentOutOfRangeException(nameof(limit), limit, "每页数量必须在 1 到 100 之间。");
+        ValidateSearchArguments(keyword, limit);
 
         var body = new Dictionary<string, object?>
         {
@@ -106,6 +105,70 @@ public sealed class NetEaseMusicClient : IDisposable
     public Task<NetEasePlayUrl> GetPlayUrlAsync(long songId, NetEaseQuality quality, CancellationToken ct = default)
         => GetPlayUrlCoreAsync(songId, new[] { quality.ToApiValue() }, ct);
 
+    /// <summary>
+    /// 按参考插件的 QUALITY_CHAIN 依次尝试：某档 url 为空才降级，一旦拿到地址立即返回；
+    /// 即使是试听片段（Trial=true）也不再降级。全部档次都没有地址时返回最后一次结果（Url 为空、Message 可读）。
+    /// 降级顺序见 <see cref="GetQualityChain"/>。
+    /// </summary>
+    public async Task<NetEasePlayUrl> GetPlayUrlWithFallbackAsync(
+        long songId,
+        NetEaseQuality preferredQuality,
+        CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+        if (songId <= 0) throw new ArgumentOutOfRangeException(nameof(songId), songId, "歌曲 ID 必须为正整数。");
+
+        NetEasePlayUrl? last = null;
+        foreach (var quality in GetQualityChain(preferredQuality))
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await GetPlayUrlAsync(songId, quality, ct).ConfigureAwait(false);
+            if (result.Url.Length > 0) return result;
+            last = result;
+        }
+        return last ?? new NetEasePlayUrl { Message = "该歌曲需要会员或购买后才能播放" };
+    }
+
+    /// <summary>
+    /// 与插件 sidebarView.ts 的 QUALITY_CHAIN 完全一致的降级顺序（越靠前音质越高）：
+    /// jymaster→hires→lossless→exhigh→higher→standard；sky→jymaster→…；
+    /// jyeffect→hires→…；hires→lossless→…；lossless→exhigh→…；exhigh→higher→standard；higher→standard；standard。
+    /// </summary>
+    internal static NetEaseQuality[] GetQualityChain(NetEaseQuality preferredQuality) => preferredQuality switch
+    {
+        NetEaseQuality.JYMaster => new[]
+        {
+            NetEaseQuality.JYMaster, NetEaseQuality.HiRes, NetEaseQuality.Lossless,
+            NetEaseQuality.ExHigh, NetEaseQuality.Higher, NetEaseQuality.Standard,
+        },
+        NetEaseQuality.Sky => new[]
+        {
+            NetEaseQuality.Sky, NetEaseQuality.JYMaster, NetEaseQuality.HiRes, NetEaseQuality.Lossless,
+            NetEaseQuality.ExHigh, NetEaseQuality.Higher, NetEaseQuality.Standard,
+        },
+        NetEaseQuality.JyeEffect => new[]
+        {
+            NetEaseQuality.JyeEffect, NetEaseQuality.HiRes, NetEaseQuality.Lossless,
+            NetEaseQuality.ExHigh, NetEaseQuality.Higher, NetEaseQuality.Standard,
+        },
+        NetEaseQuality.HiRes => new[]
+        {
+            NetEaseQuality.HiRes, NetEaseQuality.Lossless, NetEaseQuality.ExHigh,
+            NetEaseQuality.Higher, NetEaseQuality.Standard,
+        },
+        NetEaseQuality.Lossless => new[]
+        {
+            NetEaseQuality.Lossless, NetEaseQuality.ExHigh, NetEaseQuality.Higher, NetEaseQuality.Standard,
+        },
+        NetEaseQuality.ExHigh => new[]
+        {
+            NetEaseQuality.ExHigh, NetEaseQuality.Higher, NetEaseQuality.Standard,
+        },
+        NetEaseQuality.Higher => new[] { NetEaseQuality.Higher, NetEaseQuality.Standard },
+        NetEaseQuality.Standard => new[] { NetEaseQuality.Standard },
+        _ => throw new ArgumentOutOfRangeException(nameof(preferredQuality), preferredQuality, "未知的音质等级。"),
+    };
+
     private async Task<NetEasePlayUrl> GetPlayUrlCoreAsync(long songId, string[] levels, CancellationToken ct)
     {
         ThrowIfDisposed();
@@ -121,6 +184,8 @@ public sealed class NetEaseMusicClient : IDisposable
                 ["level"] = level,
                 ["encodeType"] = "flac",
             };
+            // 参考实现：请求沉浸环绕声时附带 immerseType=c51。
+            if (level == "sky") body["immerseType"] = "c51";
             var root = await _transport.PostAsync("/api/song/enhance/player/url/v1", body, ct).ConfigureAwait(false);
             EnsureSuccess(root, "获取播放地址");
 
@@ -168,10 +233,20 @@ public sealed class NetEaseMusicClient : IDisposable
     }
 
     /// <summary>
-    /// 取歌词（/api/song/lyric，lv=-1,kv=-1,tv=-1），返回原始 LRC 文本。
+    /// 取原始 LRC 歌词（内部调用 <see cref="GetLyricWithTranslationAsync"/>）。
     /// 歌曲没有歌词（如纯音乐 nolyric）时返回 null；接口错误抛 NetEaseApiException。
     /// </summary>
     public async Task<string?> GetLyricAsync(long songId, CancellationToken ct = default)
+    {
+        var lyric = await GetLyricWithTranslationAsync(songId, ct).ConfigureAwait(false);
+        return string.IsNullOrWhiteSpace(lyric.Lrc) ? null : lyric.Lrc;
+    }
+
+    /// <summary>
+    /// 取歌词与翻译（/api/song/lyric，lv=-1,kv=-1,tv=-1）：Lrc 取自 lrc.lyric，Translation 取自 tlyric.lyric。
+    /// 没有歌词或没有翻译时对应字段为空字符串；接口错误抛 NetEaseApiException。
+    /// </summary>
+    public async Task<NetEaseLyric> GetLyricWithTranslationAsync(long songId, CancellationToken ct = default)
     {
         ThrowIfDisposed();
         if (songId <= 0) throw new ArgumentOutOfRangeException(nameof(songId), songId, "歌曲 ID 必须为正整数。");
@@ -187,8 +262,12 @@ public sealed class NetEaseMusicClient : IDisposable
         EnsureSuccess(root, "获取歌词");
 
         var lrc = NetEaseJson.GetObject(root, "lrc");
-        var lyric = lrc is { } l ? NetEaseJson.GetString(l, "lyric") : null;
-        return string.IsNullOrWhiteSpace(lyric) ? null : lyric;
+        var translation = NetEaseJson.GetObject(root, "tlyric");
+        return new NetEaseLyric
+        {
+            Lrc = (lrc is { } l ? NetEaseJson.GetString(l, "lyric") : null) ?? "",
+            Translation = (translation is { } t ? NetEaseJson.GetString(t, "lyric") : null) ?? "",
+        };
     }
 
     /// <summary>
@@ -253,8 +332,10 @@ public sealed class NetEaseMusicClient : IDisposable
     }
 
     /// <summary>
-    /// 获取当前账号（/api/nuser/account/get）。未登录（code=301 或 account/profile 为空）时返回 null，不抛异常；
-    /// 风控、网络等真正的故障仍抛 NetEaseApiException。
+    /// 获取当前账号（/api/nuser/account/get）与会员等级。未登录（code=301 或 account/profile 为空）时返回 null，不抛异常；
+    /// 已登录时再调用 /api/music-vip-membership/front/vip/info 填充 VipTier / VipLevel / VipExpireAt
+    /// （redplus=SVIP，associator/familyVip=VIP，musicPackage=音乐包，均按 expireTime 判断是否过期）；
+    /// 会员接口失败时退回 profile.vipType > 0 即 VIP，不影响账号展示。风控、网络等真正的故障仍抛 NetEaseApiException。
     /// </summary>
     public async Task<NetEaseAccount?> GetAccountAsync(CancellationToken ct = default)
     {
@@ -264,28 +345,21 @@ public sealed class NetEaseMusicClient : IDisposable
         // 未登录时接口常见返回 code=301，或 code=200 但 account/profile 为 null。
         if (code != 200) return null;
 
-        var account = NetEaseJson.GetObject(root, "account");
-        var profile = NetEaseJson.GetObject(root, "profile");
-        if (account is null && profile is null) return null;
+        var basic = ReadAccountBasics(root, out var hasProfile, out var vipType);
+        if (basic is null) return null;
+        // 响应没有 profile 时与参考实现一致：只展示基础信息，不请求会员接口。
+        if (!hasProfile) return basic;
 
-        var userId = 0L;
-        if (profile is { } p) userId = NetEaseJson.GetLong(p, "userId");
-        if (userId <= 0 && account is { } a) userId = NetEaseJson.GetLong(a, "id", "userId");
-        if (userId <= 0) return null;
-
-        var nickname = (profile is { } p2 ? NetEaseJson.GetString(p2, "nickname") : null)
-            ?? (account is { } a2 ? NetEaseJson.GetString(a2, "nickname") : null)
-            ?? $"用户 {userId}";
-        var avatar = (profile is { } p3 ? NetEaseJson.GetString(p3, "avatarUrl") : null)
-            ?? (account is { } a3 ? NetEaseJson.GetString(a3, "avatarUrl") : null)
-            ?? "";
-
-        return new NetEaseAccount
+        try
         {
-            UserId = userId,
-            Nickname = nickname,
-            AvatarUrl = NetEaseJson.NormalizeHttpsUrl(avatar),
-        };
+            var vip = await FetchVipInfoAsync(ct).ConfigureAwait(false);
+            return WithVip(basic, vip.Tier, vip.Level, vip.ExpireAt);
+        }
+        catch (NetEaseApiException)
+        {
+            // 会员接口失败不影响账号展示：退回 profile.vipType > 0 即视为 VIP（具体等级与到期时间未知）。
+            return vipType > 0 ? WithVip(basic, NetEaseVipTier.Vip, 0, 0) : basic;
+        }
     }
 
     /// <summary>释放内部 HttpClient。可重复调用；不会清空 Cookie 容器，调用后网络方法抛 ObjectDisposedException。</summary>

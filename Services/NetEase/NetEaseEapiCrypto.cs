@@ -62,6 +62,7 @@ internal static class NetEaseEapiCrypto
         }
     }
 
-    private static string Md5HexLower(string text) =>
+    /// <summary>UTF-8 文本的小写 MD5 十六进制摘要（登录密码同样使用该形式）。</summary>
+    internal static string Md5HexLower(string text) =>
         Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 }

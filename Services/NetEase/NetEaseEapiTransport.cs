@@ -276,16 +276,32 @@ internal sealed class NetEaseEapiTransport : IDisposable
 
     private static bool IsRiskCode(int? code) => code is -462 or -460 or 406;
 
-    private static string DescribePath(string apiPath) => apiPath switch
+    private static string DescribePath(string apiPath)
     {
-        "/api/cloudsearch/pc" => "搜索歌曲",
-        "/api/song/enhance/player/url/v1" => "获取播放地址",
-        "/api/song/lyric" => "获取歌词",
-        "/api/login/qrcode/unikey" => "生成登录二维码",
-        "/api/login/qrcode/client/login" => "查询二维码登录状态",
-        "/api/nuser/account/get" => "获取账号信息",
-        _ => "调用网易云接口",
-    };
+        if (apiPath.StartsWith("/api/v1/album/", StringComparison.Ordinal)) return "获取专辑详情";
+        return apiPath switch
+        {
+            "/api/cloudsearch/pc" => "搜索歌曲",
+            "/api/song/enhance/player/url/v1" => "获取播放地址",
+            "/api/song/lyric" => "获取歌词",
+            "/api/login/qrcode/unikey" => "生成登录二维码",
+            "/api/login/qrcode/client/login" => "查询二维码登录状态",
+            "/api/nuser/account/get" => "获取账号信息",
+            "/api/user/playlist" => "获取歌单列表",
+            "/api/v6/playlist/detail" => "获取歌单详情",
+            "/api/personalized/playlist" => "获取推荐歌单",
+            "/api/v3/discovery/recommend/songs" => "获取每日推荐",
+            "/api/v3/song/detail" => "获取歌曲详情",
+            "/api/radio/like" => "收藏歌曲",
+            "/api/playlist/manipulate/tracks" => "编辑歌单歌曲",
+            "/api/playlist/create" => "新建歌单",
+            "/api/music-vip-membership/front/vip/info" => "获取会员信息",
+            "/api/w/login/cellphone" => "手机号登录",
+            "/api/w/login" => "邮箱登录",
+            "/api/sms/captcha/sent" => "发送短信验证码",
+            _ => "调用网易云接口",
+        };
+    }
 
     private static string GenerateDeviceId() => Convert.ToHexString(RandomNumberGenerator.GetBytes(26));
 

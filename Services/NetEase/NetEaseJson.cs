@@ -80,6 +80,30 @@ internal static class NetEaseJson
         return 0;
     }
 
+    public static bool GetBool(JsonElement obj, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (!TryGet(obj, name, out var value)) continue;
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.True:
+                    return true;
+                case JsonValueKind.False:
+                    return false;
+                case JsonValueKind.Number:
+                    return value.TryGetInt64(out var number) ? number != 0 : value.TryGetDouble(out var real) && real != 0;
+                case JsonValueKind.String:
+                    var text = value.GetString();
+                    if (bool.TryParse(text, out var flag)) return flag;
+                    if (text == "1") return true;
+                    if (text == "0") return false;
+                    break;
+            }
+        }
+        return false;
+    }
+
     /// <summary>按 JavaScript 的真值语义判断字段（接口的 freeTrialInfo 可能是对象或 null）。</summary>
     public static bool IsTruthy(JsonElement value) => value.ValueKind switch
     {

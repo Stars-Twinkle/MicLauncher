@@ -165,63 +165,221 @@
                         </Grid>
                     </ScrollViewer>
 
-                    <!-- ======================= 网易云音乐 ======================= -->
+                    <!-- ======================= 网易云音乐（Steam 式内页） ======================= -->
                     <Grid x:Name="MusicPane" Visibility="Collapsed">
-                        <Grid MaxWidth="1080" HorizontalAlignment="Stretch" Padding="28,8,28,48" RowSpacing="8">
+                        <Grid MaxWidth="1080" HorizontalAlignment="Stretch" Padding="28,6,28,42" RowSpacing="6">
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
+                            <!-- 音乐页头部 -->
                             <Grid>
                                 <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
                                     <TextBlock Text="网易云音乐" Style="{StaticResource TitleTextBlockStyle}" />
-                                    <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="7,2"
-                                            VerticalAlignment="Center">
-                                        <TextBlock Text="面板内播放" Style="{StaticResource CaptionTextBlockStyle}"
-                                                   Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                    <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                                        <TextBlock Text="面板内播放" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
                                     </Border>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                                     <TextBlock x:Name="MusicAccountText" Text="未登录" Style="{StaticResource BodyTextBlockStyle}"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"
-                                               MaxWidth="170" TextTrimming="CharacterEllipsis" />
-                                    <Button x:Name="MusicLoginButton" Content="扫码登录" Click="MusicLoginButton_Click" />
+                                               MaxWidth="150" TextTrimming="CharacterEllipsis" />
+                                    <Border x:Name="VipBadge" Background="{ThemeResource ControlFillColorDefaultBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                            BorderThickness="1" CornerRadius="4" Padding="6,1" VerticalAlignment="Center" Visibility="Collapsed">
+                                        <TextBlock x:Name="VipBadgeText" Text="VIP" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                    </Border>
+                                    <Button x:Name="MusicLoginButton" Content="登录" Click="MusicLoginButton_Click" />
                                 </StackPanel>
                             </Grid>
 
-                            <Grid Grid.Row="1" ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="MusicSearchBox" PlaceholderText="搜索歌曲、歌手或专辑…" KeyDown="MusicSearchBox_KeyDown" />
-                                <Button x:Name="MusicSearchButton" Grid.Column="1" Content="搜索" Click="MusicSearchButton_Click"
-                                        Style="{StaticResource AccentButtonStyle}" />
-                            </Grid>
+                            <!-- 音乐内页：发现 / 搜索 / 我的 / 歌词 -->
+                            <NavigationView x:Name="MusicNavView" Grid.Row="1"
+                                            PaneDisplayMode="Top" IsSettingsVisible="False" IsPaneToggleButtonVisible="False" IsBackButtonVisible="Collapsed"
+                                            SelectionChanged="MusicNavView_SelectionChanged" Background="Transparent"
+                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Padding="0">
+                                <NavigationView.MenuItems>
+                                    <NavigationViewItem x:Name="HomeNavItem" Content="发现" Tag="home" />
+                                    <NavigationViewItem x:Name="SearchNavItem" Content="搜索" Tag="search" />
+                                    <NavigationViewItem x:Name="MineNavItem" Content="我的" Tag="mine" />
+                                    <NavigationViewItem x:Name="LyricsNavItem" Content="歌词" Tag="lyrics" />
+                                </NavigationView.MenuItems>
 
-                            <TextBlock x:Name="MusicStatusText" Grid.Row="2" Text="输入歌名搜索，点击结果即可播放。"
-                                       Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <NavigationView.Content>
+                                    <Grid>
+                                        <!-- ===== 发现 ===== -->
+                                        <ScrollViewer x:Name="MusicHomePane" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <StackPanel Spacing="9" Padding="0,2,0,8">
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button Click="OpenDaily_Click" MinWidth="132">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <SymbolIcon Symbol="Calendar" />
+                                                            <TextBlock Text="每日推荐" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <Button Click="OpenLiked_Click" MinWidth="156">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <SymbolIcon Symbol="Favorite" />
+                                                            <TextBlock Text="我喜欢的音乐" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <Button Content="刷新推荐" Click="RefreshHome_Click" />
+                                                </StackPanel>
+                                                <TextBlock x:Name="HomeStatusText" Text="正在加载推荐…" Style="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 
-                            <Border Grid.Row="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                <TextBlock Text="推荐歌单" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,4,0,0" />
+                                                <GridView x:Name="RecommendedPlaylistsGrid" SelectionMode="Single" SelectionChanged="RecommendedPlaylistsGrid_SelectionChanged"
+                                                          Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch" />
+                                                <TextBlock x:Name="RecommendedEmptyHint" Text="正在加载推荐歌单…" Style="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                                                <TextBlock Text="我的歌单" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
+                                                <ListView x:Name="HomeMyPlaylistsList" SelectionMode="Single" SelectionChanged="HomeMyPlaylistsList_SelectionChanged"
+                                                          Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch" MaxHeight="240" />
+                                                <TextBlock x:Name="HomeMineEmptyHint" Text="登录后显示你的歌单" Style="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                        </ScrollViewer>
+
+                                        <!-- ===== 搜索 ===== -->
+                                        <Grid x:Name="MusicSearchPane" Visibility="Collapsed" RowSpacing="8" Padding="0,2,0,4">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="MusicSearchBox" PlaceholderText="搜索歌曲、歌手、歌单或专辑…" KeyDown="MusicSearchBox_KeyDown" />
+                                                <ComboBox x:Name="MusicSearchKindCombo" Grid.Column="1" SelectedIndex="0" MinWidth="104"
+                                                          SelectionChanged="MusicSearchKindCombo_SelectionChanged">
+                                                    <ComboBoxItem Content="单曲" Tag="song" />
+                                                    <ComboBoxItem Content="歌单" Tag="playlist" />
+                                                    <ComboBoxItem Content="专辑" Tag="album" />
+                                                </ComboBox>
+                                                <Button x:Name="MusicSearchButton" Grid.Column="2" Content="搜索" Click="MusicSearchButton_Click"
+                                                        Style="{StaticResource AccentButtonStyle}" />
+                                            </Grid>
+                                            <TextBlock x:Name="MusicStatusText" Grid.Row="1" Text="输入歌名搜索，点击结果即可播放。"
+                                                       Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                            <Border Grid.Row="2" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                                                    CornerRadius="8" Padding="4,2" MinHeight="110">
+                                                <Grid>
+                                                    <ListView x:Name="MusicResultsList" SelectionMode="Single"
+                                                              SelectionChanged="MusicResultsList_SelectionChanged" Background="Transparent" BorderThickness="0"
+                                                              HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch" />
+                                                    <TextBlock x:Name="MusicEmptyHint" Text="搜索后在这里选择歌曲" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                </Grid>
+                                            </Border>
+                                        </Grid>
+
+                                        <!-- ===== 我的 ===== -->
+                                        <ScrollViewer x:Name="MusicMinePane" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <StackPanel Spacing="9" Padding="0,2,0,8">
+                                                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                        BorderThickness="1" CornerRadius="8" Padding="16,12">
+                                                    <StackPanel Spacing="4">
+                                                        <TextBlock Text="网易云账号" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        <TextBlock x:Name="MineAccountName" Text="未登录" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                                        <TextBlock x:Name="MineVipText" Text="登录后可同步歌单、每日推荐与我喜欢的音乐。" Style="{StaticResource CaptionTextBlockStyle}"
+                                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
+                                                            <Button x:Name="MineLoginButton" Content="登录 / 切换账号" Click="MusicLoginButton_Click" />
+                                                            <Button x:Name="MineLogoutButton" Content="退出登录" Click="LogoutButton_Click" Visibility="Collapsed" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                                <TextBlock Text="我的歌单" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,4,0,0" />
+                                                <ListView x:Name="MinePlaylistsList" SelectionMode="Single" SelectionChanged="MinePlaylistsList_SelectionChanged"
+                                                          Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch" />
+                                                <TextBlock x:Name="MineEmptyHint" Text="登录后显示你的歌单" Style="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                        </ScrollViewer>
+
+                                        <!-- ===== 歌词 ===== -->
+                                        <Grid x:Name="MusicLyricsPane" Visibility="Collapsed" RowSpacing="6" Padding="0,2,0,4">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="56" Height="56" CornerRadius="4" Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                                    <Grid>
+                                                        <SymbolIcon Symbol="MusicInfo" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        <Image x:Name="LyricsCover" Stretch="UniformToFill" />
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                    <TextBlock x:Name="LyricsTitle" Text="还没有播放歌曲" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock x:Name="LyricsArtist" Text="" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock x:Name="LyricsStatusText" Text="播放歌曲后会显示歌词" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                    BorderThickness="1" CornerRadius="8" Padding="4,2">
+                                                <Grid>
+                                                    <ListView x:Name="LyricsListView" SelectionMode="Single" SelectionChanged="LyricsListView_SelectionChanged"
+                                                              Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" />
+                                                    <TextBlock x:Name="LyricsEmptyHint" Text="暂无歌词" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                </Grid>
+                                            </Border>
+                                        </Grid>
+
+                                        <!-- ===== 歌单 / 每日推荐 / 我喜欢的 列表详情 ===== -->
+                                        <Grid x:Name="MusicTrackListPane" Visibility="Collapsed" RowSpacing="6" Padding="0,2,0,4">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <Grid>
+                                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                    <Button x:Name="TrackListBackButton" Content="← 返回" Click="TrackListBack_Click" />
+                                                    <TextBlock x:Name="TrackListTitleText" Text="歌单" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="420" />
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="TrackListSubtitleText" Text="" VerticalAlignment="Center"
+                                                               Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                    <Button x:Name="TrackListRemoveButton" Content="移除当前歌曲" Click="TrackListRemoveButton_Click"
+                                                            Visibility="Collapsed" Padding="9,3" FontSize="11" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <TextBlock x:Name="TrackListStatusText" Grid.Row="1" Text="" Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                            <Border Grid.Row="2" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                    BorderThickness="1" CornerRadius="8" Padding="4,2">
+                                                <Grid>
+                                                    <ListView x:Name="TrackListListView" SelectionMode="Single" SelectionChanged="TrackListListView_SelectionChanged"
+                                                              Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" />
+                                                    <TextBlock x:Name="TrackListEmptyHint" Text="" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                </Grid>
+                                            </Border>
+                                        </Grid>
+                                    </Grid>
+                                </NavigationView.Content>
+                            </NavigationView>
+
+                            <!-- 正在播放（音乐各子页共用） -->
+                            <Border Grid.Row="2" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                    CornerRadius="8" Padding="4,2" MinHeight="110">
-                                <Grid>
-                                    <ListView x:Name="MusicResultsList" SelectionMode="Single"
-                                              SelectionChanged="MusicResultsList_SelectionChanged" Background="Transparent" BorderThickness="0"
-                                              HorizontalContentAlignment="Stretch" VerticalAlignment="Stretch" />
-                                    <TextBlock x:Name="MusicEmptyHint" Text="搜索后在这里选择歌曲" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                               Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                </Grid>
-                            </Border>
-
-                            <!-- 正在播放 -->
-                            <Border Grid.Row="4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                    CornerRadius="8" Padding="14,10">
+                                    CornerRadius="8" Padding="14,9">
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -239,7 +397,7 @@
                                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <TextBlock x:Name="NowPlayingTitle" Text="还没有播放歌曲" Style="{StaticResource BodyStrongTextBlockStyle}"
-                                                       TextTrimming="CharacterEllipsis" MaxWidth="260" />
+                                                       TextTrimming="CharacterEllipsis" MaxWidth="240" />
                                             <Border x:Name="NowPlayingTrialBadge" Background="{ThemeResource ControlFillColorDefaultBrush}"
                                                     BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4" Padding="5,0"
                                                     VerticalAlignment="Center" Visibility="Collapsed">
@@ -266,11 +424,27 @@
                                     </StackPanel>
                                     <StackPanel Grid.Column="2" Spacing="5" VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                            <Button x:Name="LikeButton" Content="喜欢" Click="LikeButton_Click" ToolTipService.ToolTip="喜欢 / 取消喜欢（我喜欢的音乐）" />
+                                            <Button x:Name="AddToPlaylistButton" Content="添加到歌单" Click="AddToPlaylistButton_Click" />
+                                            <Button x:Name="PlayModeButton" Content="列表循环" Click="PlayModeButton_Click" ToolTipService.ToolTip="播放模式：列表循环 / 随机播放 / 单曲循环" />
                                             <Button Content="上一首" Click="PreviousTrack_Click" />
                                             <Button x:Name="PlayPauseButton" Content="播放" Click="PlayPause_Click" Style="{StaticResource AccentButtonStyle}" />
                                             <Button Content="下一首" Click="NextTrack_Click" />
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                            <TextBlock Text="音质" Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                            <ComboBox x:Name="QualityComboBox" SelectedIndex="2" MinWidth="132"
+                                                      SelectionChanged="QualityComboBox_SelectionChanged">
+                                                <ComboBoxItem Content="标准" Tag="standard" />
+                                                <ComboBoxItem Content="较高" Tag="higher" />
+                                                <ComboBoxItem Content="极高" Tag="exhigh" />
+                                                <ComboBoxItem Content="无损" Tag="lossless" />
+                                                <ComboBoxItem Content="Hi-Res" Tag="hires" />
+                                                <ComboBoxItem Content="高清臻音（需 SVIP）" Tag="jyeffect" />
+                                                <ComboBoxItem Content="沉浸环绕声（需 SVIP）" Tag="sky" />
+                                                <ComboBoxItem Content="超清母带（需 SVIP）" Tag="jymaster" />
+                                            </ComboBox>
                                             <TextBlock Text="音量" Style="{StaticResource CaptionTextBlockStyle}"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                             <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Value="70" Width="96"

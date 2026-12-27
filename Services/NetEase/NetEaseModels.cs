@@ -73,6 +73,61 @@ public sealed class NetEaseAccount
     public string Nickname { get; init; } = "";
 
     public string AvatarUrl { get; init; } = "";
+
+    /// <summary>会员等级：None / Music（音乐包）/ Vip（黑胶）/ Svip（黑胶 PLUS）。</summary>
+    public NetEaseVipTier VipTier { get; init; } = NetEaseVipTier.None;
+
+    /// <summary>黑胶等级（1–10）；非黑胶会员或未知时为 0。</summary>
+    public int VipLevel { get; init; }
+
+    /// <summary>当前生效权益包的到期时间（Unix 毫秒时间戳）；无会员时为 0。</summary>
+    public long VipExpireAt { get; init; }
+}
+
+public enum NetEaseVipTier
+{
+    None,
+    Music,
+    Vip,
+    Svip,
+}
+
+/// <summary>歌单摘要（推荐歌单、我的歌单、歌单搜索与歌单详情共用）。</summary>
+public sealed class NetEasePlaylist
+{
+    public long Id { get; init; }
+
+    public string Name { get; init; } = "";
+
+    /// <summary>封面地址，已尽量转为 https；没有封面时为空字符串。</summary>
+    public string CoverUrl { get; init; } = "";
+
+    public int TrackCount { get; init; }
+
+    public string CreatorName { get; init; } = "";
+
+    public bool Subscribed { get; init; }
+
+    /// <summary>5 表示“我喜欢的音乐”（收藏的歌单通常为 5，创建的歌单为 0 或其他值）。</summary>
+    public int SpecialType { get; init; }
+}
+
+/// <summary>歌单详情：歌单元信息 + 按 trackIds 顺序排好的完整歌曲列表。</summary>
+public sealed class NetEasePlaylistDetail
+{
+    public NetEasePlaylist Playlist { get; init; } = new();
+
+    public IReadOnlyList<NetEaseTrack> Tracks { get; init; } = Array.Empty<NetEaseTrack>();
+
+    public string Description { get; init; } = "";
+}
+
+/// <summary>歌词与翻译（均可能为空字符串，例如纯音乐没有歌词）。</summary>
+public sealed class NetEaseLyric
+{
+    public string Lrc { get; init; } = "";
+
+    public string Translation { get; init; } = "";
 }
 
 /// <summary>
