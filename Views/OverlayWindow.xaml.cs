@@ -60,6 +60,9 @@ public sealed partial class OverlayWindow : Window
     private bool _qrDialogOpen;
     private bool _suppressMusicSelection;
     private CancellationTokenSource? _playCts;
+    private long _loadedTrackId = -1;
+    private NetEaseQuality? _loadedQuality;
+    private string _loadedLevel = "";
 
     public OverlayWindow(OverlayLaunchContext context)
     {
@@ -1330,6 +1333,36 @@ public sealed partial class OverlayWindow : Window
         if (index < 0 || index >= _queue.Count) return;
         _queueIndex = index;
         var track = _queue[index];
+        // 同一首、同一音质已在播放器里：只从开头重播（或继续等待打开），不重建 Source。
+        // 对 MediaPlayer 重复赋同一个 Source（或在旧源尚未打开完时反复换源）会卡在 Opening。
+        if (_currentTrack?.Id == track.Id && _loadedTrackId == track.Id && _loadedQuality == _preferredQuality && _player.Source is not null)
+        {
+            MediaPlaybackState loadedState;
+            try { loadedState = _player.PlaybackSession.PlaybackState; } catch { loadedState = MediaPlaybackState.None; }
+            if (loadedState == MediaPlaybackState.Opening) return;
+            if (loadedState is MediaPlaybackState.Playing or MediaPlaybackState.Paused)
+            {
+                try
+                {
+                    _player.PlaybackSession.Position = TimeSpan.Zero;
+                    _suppressProgressEvent = true;
+                    NowPlayingProgress.Value = 0;
+                    _suppressProgressEvent = false;
+                    NowPlayingPositionText.Text = "00:00";
+                    _player.Play();
+                    PlayPauseButton.Content = "暂停";
+                    PlayPauseButton.IsEnabled = true;
+                    NowPlayingProgress.IsEnabled = true;
+                    MusicStatusText.Text = $"正在播放：{track.Name} · 音质 {(string.IsNullOrWhiteSpace(_loadedLevel) ? "标准" : _loadedLevel)}";
+                    Log.Info($"网易云重播：{track.Name}（id={track.Id}，level={_loadedLevel}，从 00:00 继续）");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("网易云同曲重播失败", ex);
+                }
+                return;
+            }
+        }
         _playCts?.Cancel();
         _playCts?.Dispose();
         var cts = new CancellationTokenSource();
@@ -1385,7 +1418,25 @@ public sealed partial class OverlayWindow : Window
                 }
                 catch { }
             }
+            // 旧源仍在 Opening 时不要替换 Source，否则 MediaPlayer 可能长期停在 Opening。
+            // 等待期间若用户又点了歌，本次任务会因 cts 取消而退出，由最新一次调用接管。
+            var waitStart = Environment.TickCount64;
+            while (_player.PlaybackSession.PlaybackState == MediaPlaybackState.Opening)
+            {
+                if (Environment.TickCount64 - waitStart > 20000)
+                {
+                    Log.Warn("等待上一首音频打开超时（20 秒），尝试切换");
+                    break;
+                }
+                await Task.Delay(40, cts.Token);
+            }
+            if (cts.IsCancellationRequested) return;
+            try { _player.Pause(); } catch { }
+            _player.Source = null;
             _player.Source = MediaSource.CreateFromUri(new Uri(result.Url));
+            _loadedTrackId = track.Id;
+            _loadedQuality = _preferredQuality;
+            _loadedLevel = result.Level;
             _player.Play();
             Log.Info($"网易云播放：{track.Name}（id={track.Id}，level={result.Level}，trial={result.Trial}）");
             PlayPauseButton.Content = "暂停";
