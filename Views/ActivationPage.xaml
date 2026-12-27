@@ -14,7 +14,7 @@
         </StackPanel>
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-            <StackPanel Spacing="10" MaxWidth="860" HorizontalAlignment="Left" Margin="0,0,6,0">
+            <StackPanel Spacing="10" HorizontalAlignment="Stretch" Margin="0,0,6,0">
                 <InfoBar x:Name="NoticeBar" IsOpen="False" IsClosable="False" Severity="Informational" />
 
                 <!-- 激活状态（参照 Windows 11 设置 → 激活） -->

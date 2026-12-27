@@ -64,6 +64,8 @@ public static class ServerActions
         }
         var fallback = VersionCandidates(versionName);
         fallback.Reverse(); // 按出现位置倒序："Velocity 1.7.2-26.2" → 26.2 在前
+        // 清单不可用时不能只给首尾两个版本：按内置正式版表展开整个区间（新 → 旧）。
+        fallback = MinecraftVersionCatalog.ExpandRange(fallback);
         return fallback;
     }
 
@@ -304,7 +306,7 @@ public static class ServerActions
         catch (Exception ex)
         {
             Log.Warn("读取版本清单失败", ex);
-            return new List<string>();
+            return MinecraftVersionCatalog.Releases.Take(20).ToList();
         }
     }
 

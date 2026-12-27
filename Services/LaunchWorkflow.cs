@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using MicLauncher.Models;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
@@ -15,6 +16,13 @@ public static class LaunchWorkflow
         Cancel,
         AutoInstall,
         Manual
+    }
+
+    private enum MicrosoftAuthRecoveryChoice
+    {
+        Cancel,
+        Relogin,
+        UpdateCredentials
     }
 
     public static async Task<bool> RunAsync(AppState state, MainWindow shell, InstalledVersion version,
@@ -155,6 +163,45 @@ public static class LaunchWorkflow
             task.Hide();
             return false;
         }
+        catch (AuthenticationExpiredException ex)
+        {
+            // 登录失效时不要直接把用户丢去重新登录：先弹窗让用户选择更新凭据 / 重新登录 / 取消。
+            task.Hide();
+            var choice = await PromptMicrosoftAuthRecoveryAsync(shell, account, ex.Message);
+            if (choice == MicrosoftAuthRecoveryChoice.Relogin)
+            {
+                // 重新登录沿用该账户当时登录的应用 ID（ClientId）。
+                if (!string.IsNullOrWhiteSpace(account.ClientId))
+                {
+                    state.Settings.MsaClientId = account.ClientId;
+                    state.Config.Save();
+                }
+                await shell.NavigateToAsync("accounts");
+                shell.Toast("请重新登录 Microsoft 账户", "已沿用该账户当时登录的应用 ID；请在「账户 → Minecraft 账户」中登录。", ToastKind.Info);
+                return false;
+            }
+            if (choice != MicrosoftAuthRecoveryChoice.UpdateCredentials) return false;
+
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+                await state.Auth.ForceRefreshAsync(account, cts.Token, () => { try { state.Config.Save(); } catch { } });
+                state.Config.Save();
+                shell.Toast("Microsoft 凭据已更新", "正在重新启动游戏…", ToastKind.Success);
+                return await RunAsync(state, shell, version, server, serverAddress);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (Exception refreshEx)
+            {
+                Log.Warn("更新 Microsoft 凭据失败", refreshEx);
+                await shell.ShowMessageAsync("无法更新 Microsoft 凭据",
+                    refreshEx.Message + "\n\n若凭据已被撤销、修改了密码，或没有原应用 ID 的记录，只能重新登录 Microsoft 账户。");
+                return false;
+            }
+        }
         catch (Exception ex)
         {
             Log.Error("启动游戏失败", ex);
@@ -162,6 +209,45 @@ public static class LaunchWorkflow
             shell.Toast("启动失败", "可在「任务列表」里点继续重试。", ToastKind.Error);
             return false;
         }
+    }
+
+    /// <summary>登录失效弹窗：取消 / 重新登录 / 更新凭据（使用该账户当时的 ClientId 与已保存 Token 续期）。</summary>
+    private static async Task<MicrosoftAuthRecoveryChoice> PromptMicrosoftAuthRecoveryAsync(MainWindow shell, Account account,
+        string reason)
+    {
+        var panel = new StackPanel { Spacing = 10, MinWidth = 470 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"使用「{account.Name}」启动时，Microsoft 登录凭据失效：\n{reason}",
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "不必立刻重新登录：可以先用该账户当时登录的应用 ID 与已保存的 Token 尝试更新凭据。\n" +
+                   "如果凭据已被撤销、修改了密码或更新失败，再选择重新登录。",
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 20,
+            FontSize = 12,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = shell.XamlRoot,
+            Title = "Microsoft 登录凭据失效",
+            Content = panel,
+            PrimaryButtonText = "更新凭据",
+            SecondaryButtonText = "重新登录",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var result = await dialog.ShowAsync();
+        return result switch
+        {
+            ContentDialogResult.Primary => MicrosoftAuthRecoveryChoice.UpdateCredentials,
+            ContentDialogResult.Secondary => MicrosoftAuthRecoveryChoice.Relogin,
+            _ => MicrosoftAuthRecoveryChoice.Cancel
+        };
     }
 
     /// <summary>Java 缺失或版本过低时，在「自动安装」与「手动选择已有 Java」之间让用户决定。</summary>

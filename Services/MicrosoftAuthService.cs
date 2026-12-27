@@ -196,7 +196,7 @@ public sealed class MicrosoftAuthService
             throw new InvalidOperationException("Microsoft 未返回 refresh_token，请确认 scope 包含 offline_access。");
 
         status?.Report("正在验证 Xbox 账户…");
-        return await ExchangeAsync(token, clientId, ct).ConfigureAwait(false);
+        return await ExchangeWithRetryAsync(token, clientId, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -301,7 +301,7 @@ public sealed class MicrosoftAuthService
         return new MicrosoftAccountIdentity { Id = id, Name = name, Email = email };
     }
     public async Task<MicrosoftAuthResult> RefreshAsync(string refreshToken, string clientId,
-        CancellationToken ct = default)
+        CancellationToken ct = default, Action<string>? onRefreshTokenRotated = null)
     {
         if (string.IsNullOrWhiteSpace(refreshToken))
             throw new AuthenticationExpiredException("登录凭据已失效，请重新登录 Microsoft 账户。");
@@ -327,7 +327,50 @@ public sealed class MicrosoftAuthService
             throw new AuthenticationExpiredException("Microsoft 登录已过期，请重新登录。");
         if (string.IsNullOrWhiteSpace(token.RefreshToken))
             token.RefreshToken = refreshToken;
-        return await ExchangeAsync(token, clientId, ct).ConfigureAwait(false);
+        // OAuth 成功后立即把可能已轮换的新 refresh token 交给持久化回调：即使后面的 Xbox/XSTS 步骤失败，
+        // 新 refresh token 也不会丢，下次重试仍可用。
+        try { onRefreshTokenRotated?.Invoke(token.RefreshToken); }
+        catch (Exception ex) { Log.Warn("持久化新 refresh token 失败", ex); }
+        return await ExchangeWithRetryAsync(token, clientId, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Xbox Live → XSTS → Minecraft 登录是易受网络抖动/限流影响的阶段：失败自动重试 2 次（共 3 次）。</summary>
+    private async Task<MicrosoftAuthResult> ExchangeWithRetryAsync(OAuthToken oauth, string clientId, CancellationToken ct)
+    {
+        Exception? last = null;
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            try
+            {
+                return await ExchangeAsync(oauth, clientId, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (attempt < 3 && ShouldRetryExchange(ex))
+            {
+                last = ex;
+                Log.Warn($"Microsoft→Xbox 凭据交换失败（第 {attempt} 次），即将自动重试", ex);
+                await Task.Delay(TimeSpan.FromMilliseconds(1200 * attempt), ct).ConfigureAwait(false);
+            }
+        }
+        throw last ?? new InvalidOperationException("Xbox 凭据交换失败。");
+    }
+
+    private static bool ShouldRetryExchange(Exception ex)
+    {
+        if (ex is AuthenticationExpiredException) return false;
+        if (ex is InvalidOperationException)
+        {
+            var m = ex.Message;
+            // 明确的账户状态问题，重试无意义。
+            if (m.Contains("尚未拥有 Minecraft", StringComparison.Ordinal) ||
+                m.Contains("还没有 Minecraft 玩家档案", StringComparison.Ordinal) ||
+                m.Contains("登录尝试过于频繁", StringComparison.Ordinal) ||
+                m.Contains("当前网络的登录请求被拒绝", StringComparison.Ordinal)) return false;
+        }
+        return true;
     }
 
     private async Task<MicrosoftAuthResult> ExchangeAsync(OAuthToken oauth, string clientId, CancellationToken ct)
@@ -454,7 +497,8 @@ public sealed class MicrosoftAuthService
         };
     }
 
-    public async Task<Account> EnsureFreshAsync(Account account, CancellationToken ct = default)
+    public async Task<Account> EnsureFreshAsync(Account account, CancellationToken ct = default,
+        Action? onRefreshTokenRotated = null)
     {
         if (!account.IsMicrosoft) return account;
         if (string.IsNullOrWhiteSpace(account.ClientId))
@@ -485,7 +529,8 @@ public sealed class MicrosoftAuthService
             // 只为补 XUID 的刷新给个短超时，别让一次网络抖动把启动卡住几分钟。
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (!expired) timeout.CancelAfter(TimeSpan.FromSeconds(20));
-            result = await RefreshAsync(refresh, account.ClientId, timeout.Token).ConfigureAwait(false);
+            result = await RefreshAsync(refresh, account.ClientId, timeout.Token,
+                rotated => PersistRotatedRefreshToken(account, refresh, rotated, onRefreshTokenRotated)).ConfigureAwait(false);
         }
         catch (Exception ex) when (!expired && !ct.IsCancellationRequested)
         {
@@ -495,6 +540,42 @@ public sealed class MicrosoftAuthService
             return account;
         }
 
+        ApplyMicrosoftAuthResult(account, result);
+        return account;
+    }
+
+    /// <summary>
+    /// 强制用「该账户当时登录的应用 ID + 已保存的 refresh token」更新凭据，不重新弹 Microsoft 登录。
+    /// 登录失效弹窗的「更新凭据」走这里；失败（如 refresh token 已被撤销）再让用户重新登录。
+    /// </summary>
+    public async Task<Account> ForceRefreshAsync(Account account, CancellationToken ct = default,
+        Action? onRefreshTokenRotated = null)
+    {
+        if (!account.IsMicrosoft) return account;
+        if (string.IsNullOrWhiteSpace(account.ClientId))
+            throw new AuthenticationExpiredException("此账户缺少 ClientId 记录，无法用原应用 ID 更新凭据，请重新登录 Microsoft 账户。");
+        var refresh = SecretProtector.Unprotect(account.ProtectedRefreshToken);
+        if (string.IsNullOrWhiteSpace(refresh))
+            throw new AuthenticationExpiredException("Microsoft 登录凭据缺失，请重新登录。");
+
+        var result = await RefreshAsync(refresh, account.ClientId, ct,
+            rotated => PersistRotatedRefreshToken(account, refresh, rotated, onRefreshTokenRotated)).ConfigureAwait(false);
+        ApplyMicrosoftAuthResult(account, result);
+        return account;
+    }
+
+    /// <summary>OAuth 刷新成功后立即保存可能已轮换的新 refresh token（即使后续 Xbox 步骤失败也保留）。</summary>
+    private static void PersistRotatedRefreshToken(Account account, string originalRefresh, string rotated,
+        Action? onRefreshTokenRotated)
+    {
+        if (string.IsNullOrWhiteSpace(rotated) || string.Equals(rotated, originalRefresh, StringComparison.Ordinal)) return;
+        account.ProtectedRefreshToken = SecretProtector.Protect(rotated);
+        try { onRefreshTokenRotated?.Invoke(); }
+        catch (Exception ex) { Log.Warn("持久化新 refresh token 回调失败", ex); }
+    }
+
+    private static void ApplyMicrosoftAuthResult(Account account, MicrosoftAuthResult result)
+    {
         account.Name = result.Name;
         account.Uuid = result.Uuid;
         account.SkinUrl = result.SkinUrl;
@@ -504,7 +585,6 @@ public sealed class MicrosoftAuthService
         account.ClientId = result.ClientId;
         if (!string.IsNullOrWhiteSpace(result.Xuid)) account.Xuid = result.Xuid;
         account.LastError = null;
-        return account;
     }
 
     /// <summary>

@@ -37,6 +37,10 @@ public sealed class AppSettings
     public string JvmArguments { get; set; } = "";
     public bool HideAfterLaunch { get; set; } = true;
     public bool ShowSnapshots { get; set; } = false;
+    /// <summary>社区搜索：拼写纠错 / 前缀补全等模糊匹配（默认开）。</summary>
+    public bool CommunityFuzzySearch { get; set; } = true;
+    /// <summary>社区搜索：中文关键词自动翻译成英文再搜（默认开）。</summary>
+    public bool CommunityChineseToEnglish { get; set; } = true;
     public string SelectedAccountId { get; set; } = "";
     public string SelectedVersionId { get; set; } = "";
 

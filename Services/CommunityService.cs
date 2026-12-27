@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Collections.Concurrent;
 using System.Text.Json;
 using MicLauncher.Models;
 
@@ -88,12 +89,54 @@ public sealed class CommunityFileGroup : List<CommunityFile>
 public sealed class CommunityService
 {
     private static readonly HttpClient Client = HttpService.Client;
+    private static readonly ConcurrentDictionary<string, string> ChosenQueries = new();
 
     public async Task<List<CommunityItem>> SearchAsync(string source, string type, string query,
-        string? gameVersion, string? loader, int offset = 0, int limit = 50, CancellationToken ct = default)
+        string? gameVersion, string? loader, int offset = 0, int limit = 50, CancellationToken ct = default,
+        CommunitySearchOptions? options = null)
+    {
+        options ??= new CommunitySearchOptions();
+        var plan = await CommunitySearchQuery.BuildAsync(query, options.FuzzySearch, options.ChineseToEnglish,
+            CommunityTranslationService.TranslateAsync, ct).ConfigureAwait(false);
+        if (plan.Candidates.Count <= 1)
+            return await SearchCoreAsync(source, type, plan.Candidates.Count == 1 ? plan.Candidates[0] : "",
+                gameVersion, loader, offset, limit, ct).ConfigureAwait(false);
+
+        if (offset == 0 && plan.Note.Length > 0)
+            Log.Info($"社区搜索：\"{plan.RawQuery}\" → 候选「{string.Join(" / ", plan.Candidates)}」（{plan.Note}）");
+
+        var key = string.Join("|", source, type, gameVersion ?? "", loader ?? "",
+            options.FuzzySearch ? "f1" : "f0", options.ChineseToEnglish ? "c1" : "c0", plan.RawQuery);
+        if (offset > 0 && ChosenQueries.TryGetValue(key, out var chosen))
+            return await SearchCoreAsync(source, type, chosen, gameVersion, loader, offset, limit, ct).ConfigureAwait(false);
+
+        // 分页后续页若没有缓存（例如重启后），直接用主查询，避免逐页试探。
+        if (offset > 0)
+            return await SearchCoreAsync(source, type, plan.Candidates[0], gameVersion, loader, offset, limit, ct).ConfigureAwait(false);
+
+        // 依次尝试改写后的候选：主查询（翻译 + 模糊纠正）无结果时回退原词 / 分词。
+        for (var i = 0; i < plan.Candidates.Count; i++)
+        {
+            var candidate = plan.Candidates[i];
+            var items = await SearchCoreAsync(source, type, candidate, gameVersion, loader, offset, limit, ct)
+                .ConfigureAwait(false);
+            if (items.Count > 0 || i == plan.Candidates.Count - 1)
+            {
+                if (ChosenQueries.Count > 128) ChosenQueries.Clear();
+                ChosenQueries[key] = candidate;
+                if (i > 0)
+                    Log.Info($"社区搜索主查询无结果，已回退到候选「{candidate}」");
+                return items;
+            }
+        }
+        return new List<CommunityItem>();
+    }
+
+    private static Task<List<CommunityItem>> SearchCoreAsync(string source, string type, string query,
+        string? gameVersion, string? loader, int offset, int limit, CancellationToken ct)
         => source == "curseforge"
-            ? await SearchCurseForgeAsync(type, query, gameVersion, loader, offset, limit, ct).ConfigureAwait(false)
-            : await SearchModrinthAsync(type, query, gameVersion, loader, offset, limit, ct).ConfigureAwait(false);
+            ? SearchCurseForgeAsync(type, query, gameVersion, loader, offset, limit, ct)
+            : SearchModrinthAsync(type, query, gameVersion, loader, offset, limit, ct);
 
     private static bool IsMajorVersion(string? value)
         => !string.IsNullOrWhiteSpace(value) && value.Count(c => c == '.') == 1;

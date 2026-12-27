@@ -116,6 +116,7 @@ public static class ThemeService
                 _palette.Clear();
                 _palette.AddRange(options);
                 _unlocked = true;
+                _licenseHash = hash;
                 effective = NormalizeSaved(DecodeSavedKey());
                 _currentKey = effective;
             }
@@ -224,7 +225,7 @@ public static class ThemeService
         var cached = App.State?.Settings?.ThemeVaultCache ?? "";
         if (cached.Length > 0 && TryDecryptVault(cached, licenseHash, out var cachedOptions))
         {
-            SetUnlocked(cachedOptions);
+            SetUnlocked(cachedOptions, licenseHash);
             await SyncAppearanceFromServerAsync(licenseHash, ct).ConfigureAwait(false);
             return true;
         }
@@ -246,7 +247,7 @@ public static class ThemeService
             {
                 Log.Warn("缓存加密主题包失败", ex);
             }
-            SetUnlocked(options);
+            SetUnlocked(options, licenseHash);
             await SyncAppearanceFromServerAsync(licenseHash, ct).ConfigureAwait(false);
             return true;
         }
@@ -333,7 +334,7 @@ public static class ThemeService
         }
     }
 
-    private static void SetUnlocked(List<AccentOption> options)
+    private static void SetUnlocked(List<AccentOption> options, string licenseHash)
     {
         // 许可证校验/主题包请求可能在后台线程完成；WinUI 资源只能在 UI 线程修改。
         RunOnUi(() =>
@@ -344,6 +345,10 @@ public static class ThemeService
                 _palette.Clear();
                 _palette.AddRange(options);
                 _unlocked = true;
+                // 解锁必须同时写入已通过在线校验的许可证哈希：
+                // 首次设置自定义强调色 / 背景图时还没有外观包缓存，若这里不写入，
+                // SetCustomAccentAsync / SetBackgroundAsync 会因 _licenseHash 为空而误报“未激活”。
+                _licenseHash = licenseHash;
                 effective = NormalizeSaved(DecodeSavedKey());
                 _currentKey = effective;
             }

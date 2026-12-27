@@ -35,10 +35,28 @@ public sealed class LaunchService
         if (account.IsMicrosoft)
         {
             status?.Report("正在检查正版登录状态…");
-            await _auth.EnsureFreshAsync(account, ct).ConfigureAwait(false);
-            // 刷新后 access/refresh token 都变了（refresh token 会轮换），必须落盘，
-            // 否则下次启动还用磁盘里的旧 refresh token，可能已经作废。
-            _config.Save();
+            try
+            {
+                await _auth.EnsureFreshAsync(account, ct,
+                    () => { try { _config.Save(); } catch (Exception ex) { Log.Warn("保存刷新后的 Microsoft 凭据失败", ex); } })
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is not AuthenticationExpiredException)
+            {
+                // 把 Xbox/XSTS/网络等登录链路失败也统一交给 LaunchWorkflow 弹窗，
+                // 让用户选择「更新凭据 / 重新登录 / 取消」，而不是直接抛错逼用户重新登录。
+                throw new AuthenticationExpiredException(ex.Message);
+            }
+            finally
+            {
+                // 刷新后 access/refresh token 都变了（refresh token 会轮换），必须落盘；
+                // 即使 Xbox 后续步骤失败，也要把已轮换的新 refresh token 保留下来。
+                try { _config.Save(); } catch (Exception ex) { Log.Warn("保存 Microsoft 登录凭据失败", ex); }
+            }
         }
 
         status?.Report("正在解析游戏版本…");
@@ -89,8 +107,25 @@ public sealed class LaunchService
         // 赋值后 BuildGameArguments 会自然带上 --quickPlayMultiplayer "host:port"。
         var quickJoin = server?.ConnectAddress;
         if (!string.IsNullOrWhiteSpace(quickJoin)) replacements["quickPlayMultiplayer"] = quickJoin;
-        var jvmArgs = BuildJvmArguments(resolved, replacements, nativesDir);
-        var gameArgs = BuildGameArguments(resolved, replacements);
+        // 1.20+ 版本 JSON 的 quick play 参数带 features 规则（has_quick_plays_support / is_quick_play_multiplayer 等）。
+        // 传入当前启用的 features，才能让 --quickPlayMultiplayer 被保留并真正自动进服。
+        var hasQuickJoin = !string.IsNullOrWhiteSpace(quickJoin);
+        var features = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["has_quick_plays_support"] = hasQuickJoin,
+            ["is_quick_play_multiplayer"] = hasQuickJoin,
+            ["is_quick_play_singleplayer"] = false,
+            ["is_quick_play_realms"] = false,
+            ["is_demo_user"] = false,
+            ["has_custom_resolution"] = false,
+        };
+        if (hasQuickJoin)
+        {
+            try { Directory.CreateDirectory(Path.Combine(gameDir, "logs")); } catch { }
+            replacements["quickPlayPath"] = Path.Combine(gameDir, "logs", "quickplay.log");
+        }
+        var jvmArgs = BuildJvmArguments(resolved, replacements, nativesDir, features);
+        var gameArgs = BuildGameArguments(resolved, replacements, features);
         if (!string.IsNullOrWhiteSpace(quickJoin) && !gameArgs.Contains("--quickPlayMultiplayer"))
         {
             // 1.6.1 ~ 1.19.x：旧版直连参数（1.20 / 23w14a 起被移除）。
@@ -300,12 +335,12 @@ public sealed class LaunchService
     }
 
     private List<string> BuildJvmArguments(ResolvedVersion version, Dictionary<string, string> replacements,
-        string nativesDir)
+        string nativesDir, IReadOnlyDictionary<string, bool>? features = null)
     {
         var args = new List<string>();
         foreach (var entry in version.JvmArguments)
         {
-            if (!RuleEvaluator.IsAllowed(entry.Rules)) continue;
+            if (!RuleEvaluator.IsAllowed(entry.Rules, features)) continue;
             foreach (var raw in entry.Values) args.Add(ReplacePlaceholders(raw, replacements));
         }
 
@@ -357,7 +392,8 @@ public sealed class LaunchService
         return account.ClientId;
     }
 
-    private List<string> BuildGameArguments(ResolvedVersion version, Dictionary<string, string> replacements)
+    private List<string> BuildGameArguments(ResolvedVersion version, Dictionary<string, string> replacements,
+        IReadOnlyDictionary<string, bool>? features = null)
     {
         // 先把规则过滤后的原始参数摊平，再统一替换，这样才能处理"空值要连标志一起丢掉"。
         var raw = new List<string>();
@@ -365,7 +401,7 @@ public sealed class LaunchService
         {
             foreach (var entry in version.GameArguments)
             {
-                if (!RuleEvaluator.IsAllowed(entry.Rules)) continue;
+                if (!RuleEvaluator.IsAllowed(entry.Rules, features)) continue;
                 raw.AddRange(entry.Values);
             }
         }

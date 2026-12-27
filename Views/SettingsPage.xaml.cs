@@ -97,6 +97,8 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
             UpdateStatus.Text = $"当前版本 v{AppInfo.Version}。尚未检查更新。";
 
             HideAfterLaunchToggle.IsOn = s.HideAfterLaunch;
+            CommunityFuzzyToggle.IsOn = s.CommunityFuzzySearch;
+            CommunityTranslateToggle.IsOn = s.CommunityChineseToEnglish;
             UpdateJavaDescription();
             SaveStatus.Text = "所有设置均保存在本机，修改后立即生效。";
         }
@@ -845,6 +847,20 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
         Save("启动行为已更新");
     }
 
+    private void CommunityFuzzy_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _state.Settings.CommunityFuzzySearch = CommunityFuzzyToggle.IsOn;
+        Save(CommunityFuzzyToggle.IsOn ? "社区搜索：模糊匹配已开启" : "社区搜索：模糊匹配已关闭");
+    }
+
+    private void CommunityTranslate_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _state.Settings.CommunityChineseToEnglish = CommunityTranslateToggle.IsOn;
+        Save(CommunityTranslateToggle.IsOn ? "社区搜索：中文搜英文已开启" : "社区搜索：中文搜英文已关闭");
+    }
+
     private async void BrowseGameDir_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -938,6 +954,15 @@ public sealed partial class SettingsPage : UserControl, IRefreshablePage
 
     private void OpenJavaSite_Click(object sender, RoutedEventArgs e)
         => OpenUrl("https://adoptium.net/zh-CN/temurin/releases/");
+
+    private void OpenWebsite_Click(object sender, RoutedEventArgs e)
+        => OpenUrl("https://www.miclauncher.cn");
+
+    private void OpenDiscord_Click(object sender, RoutedEventArgs e)
+        => OpenUrl("https://discord.gg/KkjUwCds8");
+
+    private void OpenSupportEmail_Click(object sender, RoutedEventArgs e)
+        => OpenUrl("mailto:support@miclauncher.cn");
 
     private void OpenClientIdGuide_Click(object sender, RoutedEventArgs e)
         => OpenUrl("https://learn.microsoft.com/zh-cn/entra/identity-platform/quickstart-register-app");

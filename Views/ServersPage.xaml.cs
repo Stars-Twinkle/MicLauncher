@@ -3,6 +3,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using MicLauncher.Models;
 using MicLauncher.Services;
@@ -26,6 +27,8 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     private readonly HashSet<string> _busyServers = new(StringComparer.OrdinalIgnoreCase);
     private bool _entering;
     private bool _detectingAll;
+    /// <summary>当前登录的 MicLauncher 账号（服务端 credits 校验）可编辑的推荐服务器 id；不是服主为空。</summary>
+    private string _ownedServerId = "";
 
     /// <summary>某条线路行的可更新控件引用（逐条实时更新用）。</summary>
     private sealed class AddressRowUi
@@ -45,6 +48,15 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         public int Reachable;
     }
 
+    /// <summary>服主编辑推荐服务器时的一行通道输入控件。</summary>
+    private sealed class OwnerAddressRow
+    {
+        public Grid Root = null!;
+        public TextBox Label = null!;
+        public TextBox Host = null!;
+        public TextBox Port = null!;
+    }
+
     private readonly Dictionary<string, ServerUiRefs> _ui = new(StringComparer.OrdinalIgnoreCase);
 
     public ServersPage()
@@ -56,8 +68,18 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     {
         UpdateSyncButton();
         Rebuild();
-        await ServerCatalog.RefreshAsync();
+        await Task.WhenAll(ServerCatalog.RefreshAsync(), RefreshOwnedServerAsync());
         Rebuild();
+    }
+
+    /// <summary>问服务端当前账号是不是推荐服务器服主（只读；不信任本地缓存的 owner 信息）。</summary>
+    private async Task RefreshOwnedServerAsync()
+    {
+        _ownedServerId = "";
+        var micookie = _state.MlAuth.ActiveMicookie;
+        if (!_state.MlAuth.IsSignedIn || string.IsNullOrWhiteSpace(micookie)) return;
+        var owned = await ServerCatalog.FetchOwnedServerAsync(micookie);
+        if (owned is not null && !string.IsNullOrWhiteSpace(owned.Id)) _ownedServerId = owned.Id.Trim();
     }
 
     private List<GameServer> Servers => ServerActions.GetAll(_state.Settings);
@@ -160,7 +182,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
         exp.Collapsed += (_, _) => _expanded.Remove(server.Id);
 
         // Expander 的 header 本身是 ToggleButton：不在 header 里嵌按钮（避免点按钮顺带展开/收起），
-        // 而是把「一键进入」浮在头部的右侧（视觉上仍属于头部：名字 / 上次连接通道 / 一键进入）。
+        // 而是把「服主信息 + 一键进入」浮在头部的右侧（视觉上仍属于头部：名字 / 上次连接通道在左，服主与一键进入在右）。
         var root = new Grid();
         root.Children.Add(new Border
         {
@@ -175,13 +197,22 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Height = 30,
             Padding = new Thickness(12, 0, 12, 0),
             FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(enter, "自动检测所有线路，选择最快的一条并进入服务器");
+        enter.Click += async (_, _) => await EnterServerAsync(server, null);
+        // 右侧操作区：有服主时放在「一键进入」按钮左侧（同一行垂直居中），避免占用左侧 header 的上下空间。
+        var rightActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 17, 60, 0)
         };
-        ToolTipService.SetToolTip(enter, "自动检测所有线路，选择最快的一条并进入服务器");
-        enter.Click += async (_, _) => await EnterServerAsync(server, null);
-        root.Children.Add(enter);
+        if (server.HasOwner) rightActions.Children.Add(BuildOwnerRow(server));
+        rightActions.Children.Add(enter);
+        root.Children.Add(rightActions);
         return root;
     }
 
@@ -200,14 +231,26 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
 
     private UIElement BuildHeader(GameServer server)
     {
-        // 右侧留给 overlay 的「一键进入」按钮与 Expander 自带箭头。
+        // 右侧留给 overlay 的「服主信息 + 一键进入」按钮与 Expander 自带箭头。
         var left = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 2,
-            Margin = new Thickness(0, 0, 110, 0)
+            Spacing = 3,
+            // 服主信息放右侧后需要额外预留宽度（头像 18 + 昵称最多 180 + 金钩 15 + Logo 16 + 间距 + 按钮 + 箭头）。
+            Margin = new Thickness(0, 0, server.HasOwner ? 390 : 110, 0)
         };
-        left.Children.Add(new TextBlock
+        var title = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (server.IsRecommended)
+        {
+            var serverIcon = BuildServerIcon(server.IconUrl, 22, 6);
+            if (serverIcon is not null) title.Children.Add(serverIcon);
+        }
+        title.Children.Add(new TextBlock
         {
             Text = server.Name,
             FontSize = 14,
@@ -215,6 +258,7 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         });
+        left.Children.Add(title);
         left.Children.Add(new TextBlock
         {
             Text = "上次连接通道：" + ServerActions.LastChannelText(_state.Settings, server),
@@ -223,6 +267,116 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
         return left;
+    }
+
+    /// <summary>推荐服务器头部：已绑定服主的账号（原生 PersonPicture + 金钩 + 服务器 Logo 徽章）。</summary>
+    private UIElement BuildOwnerRow(GameServer server)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var avatar = new PersonPicture
+        {
+            Width = 18,
+            Height = 18,
+            DisplayName = server.OwnerName,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var avatarUrl = BuildImageUri(server.OwnerAvatarUrl, "https://auth.miclauncher.cn");
+        if (avatarUrl is not null)
+        {
+            try
+            {
+                var bmp = new BitmapImage(avatarUrl);
+                bmp.ImageFailed += (_, _) => { try { avatar.ProfilePicture = null; } catch { } };
+                avatar.ProfilePicture = bmp;
+            }
+            catch (Exception) { /* 头像加载失败：保留姓名首字占位 */ }
+        }
+        row.Children.Add(avatar);
+
+        var ownerName = new TextBlock
+        {
+            Text = server.OwnerName,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 180,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        ToolTipService.SetToolTip(ownerName, server.OwnerName);
+        row.Children.Add(ownerName);
+
+        // 金钩：与鸣谢 / 账户页同一套原生 SVG 资源。
+        try
+        {
+            row.Children.Add(new Image
+            {
+                Source = new SvgImageSource(new Uri(CreditsService.KindHookUri("owner"))),
+                Width = 15,
+                Height = 15,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        catch (Exception) { /* 钩子素材异常不影响账号展示 */ }
+
+        // 服务器徽章：只显示服务器 Logo（不再带「认证服主」文字 / 胶囊底），避免这一行显得拥挤。
+        var badgeIcon = BuildServerIcon(
+            string.IsNullOrWhiteSpace(server.OwnerIconUrl) ? server.IconUrl : server.OwnerIconUrl, 16, 4);
+        if (badgeIcon is not null)
+        {
+            ToolTipService.SetToolTip(badgeIcon, "推荐服务器 Logo 徽章");
+            row.Children.Add(badgeIcon);
+        }
+
+        var tip = "推荐服务器服主：" + server.OwnerName + "（已通过服主激活码认证并关联 MicLauncher 账号）";
+        if (!string.IsNullOrWhiteSpace(server.OwnerMicid)) tip += "\nMICID：" + server.OwnerMicid;
+        ToolTipService.SetToolTip(row, tip);
+        return row;
+    }
+
+    /// <summary>把接口返回的相对 / 协议相对图片地址补全为绝对 URI；无效返回 null。</summary>
+    private static Uri? BuildImageUri(string? rawUrl, string baseUrl)
+    {
+        var s = (rawUrl ?? "").Trim();
+        if (s.Length == 0) return null;
+        if (s.StartsWith("//", StringComparison.Ordinal)) s = "https:" + s;
+        else if (s.StartsWith("/", StringComparison.Ordinal)) s = baseUrl.TrimEnd('/') + s;
+        return Uri.TryCreate(s, UriKind.Absolute, out var uri) &&
+               (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            ? uri
+            : null;
+    }
+
+    /// <summary>服务器小图标（原生 Border + ImageBrush，圆角裁切）；无地址或地址无效返回 null。</summary>
+    private static FrameworkElement? BuildServerIcon(string? rawUrl, double size, double cornerRadius)
+    {
+        var uri = BuildImageUri(rawUrl, "https://www.miclauncher.cn");
+        if (uri is null) return null;
+        try
+        {
+            return new Border
+            {
+                Width = size,
+                Height = size,
+                CornerRadius = new CornerRadius(cornerRadius),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new ImageBrush
+                {
+                    ImageSource = new BitmapImage(uri),
+                    Stretch = Stretch.UniformToFill
+                }
+            };
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private UIElement BuildContent(GameServer server, ServerUiRefs refs)
@@ -287,6 +441,16 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
             var del = new HyperlinkButton { Content = "删除这个服务器", FontSize = 11, Padding = new Thickness(0) };
             del.Click += async (_, _) => await DeleteServerAsync(server);
             actions.Children.Add(del);
+            panel.Children.Add(actions);
+        }
+        else if (string.Equals(server.Id, _ownedServerId, StringComparison.OrdinalIgnoreCase))
+        {
+            // 服主身份编辑推荐服务器：名称 / 备注 / 通道；与官网账号中心共用同一份数据。
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+            var edit = new HyperlinkButton { Content = "编辑服务器信息", FontSize = 11, Padding = new Thickness(0) };
+            ToolTipService.SetToolTip(edit, "你是该推荐服务器的服主：可修改名称、备注和通道（官网账号中心也可改）");
+            edit.Click += async (_, _) => await ShowOwnerServerEditorAsync(server);
+            actions.Children.Add(edit);
             panel.Children.Add(actions);
         }
         return panel;
@@ -883,6 +1047,202 @@ public sealed partial class ServersPage : UserControl, IRefreshablePage
     private async void AddServer_Click(object sender, RoutedEventArgs e)
     {
         await ShowServerEditorAsync(null);
+    }
+
+    /// <summary>
+    /// 服主编辑推荐服务器信息（名称 / 备注 / 通道）：走 www/api/owner-server.php，
+    /// 与官网账号中心共用同一份数据（server_overrides 表 + /api/servers.php 合并下发）。
+    /// 入口只在服务端确认当前登录账号是该推荐服务器的 owner 时才显示。
+    /// </summary>
+    private async Task ShowOwnerServerEditorAsync(GameServer server)
+    {
+        var cookie = _state.MlAuth.ActiveMicookie;
+        if (!_state.MlAuth.IsSignedIn || string.IsNullOrWhiteSpace(cookie))
+        {
+            await _shell.ShowMessageAsync("需要登录", "请先登录 MicLauncher 账号后再编辑推荐服务器。");
+            return;
+        }
+
+        var nameBox = new TextBox
+        {
+            Header = "服务器名称（1–60 字）", PlaceholderText = "例如：Gorabbit开放共享服务器",
+            FontSize = 12.5, MaxLength = 60, Text = server.Name
+        };
+        var noteBox = new TextBox
+        {
+            Header = "备注（可选，最多 300 字）", PlaceholderText = "例如：Java 群组服，进服后群昵称请改为游戏名",
+            FontSize = 12.5, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            MinHeight = 64, MaxHeight = 120, MaxLength = 300, Text = server.Note
+        };
+        var hint = new TextBlock
+        {
+            Text = "通道名（可选，留空自动命名）｜地址（域名或 IP）｜端口（留空默认 25565）；1–20 条",
+            FontSize = 10.5, TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        };
+        var rowsHost = new StackPanel { Spacing = 6 };
+        var rows = new List<OwnerAddressRow>();
+        var addRowButton = new Button
+        {
+            Content = "＋ 添加一条通道", Height = 30, Padding = new Thickness(10, 0, 10, 0),
+            FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Left
+        };
+        var errorText = new TextBlock
+        {
+            FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed,
+            Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 0xFF, 0xB4, 0xAD))
+        };
+
+        void SyncAddButton() => addRowButton.IsEnabled = rows.Count < 20;
+        void AddRow(string label, string host, int port)
+        {
+            var labelBox = new TextBox { PlaceholderText = "通道名（可选）", Text = label ?? "", FontSize = 11.5 };
+            var hostBox = new TextBox { PlaceholderText = "域名 / IP", Text = host ?? "", FontSize = 11.5 };
+            var portBox = new TextBox { PlaceholderText = "25565", Text = port > 0 ? port.ToString() : "25565", FontSize = 11.5 };
+            var remove = new Button { Content = "✕", Height = 30, Width = 32, Padding = new Thickness(0), FontSize = 11 };
+            ToolTipService.SetToolTip(remove, "删除这条通道");
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(126) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(labelBox, 0);
+            Grid.SetColumn(hostBox, 1);
+            Grid.SetColumn(portBox, 2);
+            Grid.SetColumn(remove, 3);
+            row.Children.Add(labelBox);
+            row.Children.Add(hostBox);
+            row.Children.Add(portBox);
+            row.Children.Add(remove);
+            var entry = new OwnerAddressRow { Root = row, Label = labelBox, Host = hostBox, Port = portBox };
+            remove.Click += (_, _) =>
+            {
+                rows.Remove(entry);
+                rowsHost.Children.Remove(row);
+                SyncAddButton();
+            };
+            rows.Add(entry);
+            rowsHost.Children.Add(row);
+            SyncAddButton();
+        }
+        foreach (var a in server.Addresses) AddRow(a.Label, a.Host, a.Port);
+        if (rows.Count == 0) AddRow("", "", 25565);
+        addRowButton.Click += (_, _) => { if (rows.Count < 20) AddRow("", "", 25565); };
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 500 };
+        panel.Children.Add(errorText);
+        panel.Children.Add(nameBox);
+        panel.Children.Add(noteBox);
+        panel.Children.Add(hint);
+        panel.Children.Add(rowsHost);
+        panel.Children.Add(addRowButton);
+
+        var saved = false;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = _shell.XamlRoot,
+            Title = "编辑推荐服务器信息",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            MaxWidth = 720
+        };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            try
+            {
+                errorText.Visibility = Visibility.Collapsed;
+                errorText.Text = "";
+                var name = (nameBox.Text ?? "").Trim();
+                if (name.Length == 0 || name.Length > 60)
+                {
+                    args.Cancel = true;
+                    errorText.Text = "请填写服务器名称（1–60 个字符）。";
+                    errorText.Visibility = Visibility.Visible;
+                    return;
+                }
+                var note = (noteBox.Text ?? "").Trim();
+                if (note.Length > 300)
+                {
+                    args.Cancel = true;
+                    errorText.Text = "备注最多 300 个字符。";
+                    errorText.Visibility = Visibility.Visible;
+                    return;
+                }
+                if (rows.Count < 1 || rows.Count > 20)
+                {
+                    args.Cancel = true;
+                    errorText.Text = "通道需为 1–20 条。";
+                    errorText.Visibility = Visibility.Visible;
+                    return;
+                }
+                var addresses = new List<ServerAddress>();
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    var r = rows[i];
+                    var label = (r.Label.Text ?? "").Trim();
+                    var host = (r.Host.Text ?? "").Trim();
+                    var portText = (r.Port.Text ?? "").Trim();
+                    if (label.Length > 30)
+                    {
+                        args.Cancel = true;
+                        errorText.Text = $"第 {i + 1} 条通道的名称最多 30 个字符。";
+                        errorText.Visibility = Visibility.Visible;
+                        return;
+                    }
+                    if (host.Length == 0 || host.Length > 253 || host.Any(char.IsWhiteSpace) ||
+                        !host.All(c => char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == '_' || c == ':'))
+                    {
+                        args.Cancel = true;
+                        errorText.Text = $"第 {i + 1} 条通道的地址不合法：请填域名或 IP（不要带端口、空格或协议）。";
+                        errorText.Visibility = Visibility.Visible;
+                        return;
+                    }
+                    var port = 25565;
+                    if (portText.Length > 0 && (!int.TryParse(portText, out port) || port < 1 || port > 65535))
+                    {
+                        args.Cancel = true;
+                        errorText.Text = $"第 {i + 1} 条通道的端口需为 1–65535。";
+                        errorText.Visibility = Visibility.Visible;
+                        return;
+                    }
+                    addresses.Add(new ServerAddress { Label = label, Host = host, Port = port, ExplicitPort = port != 25565 });
+                }
+
+                dialog.IsPrimaryButtonEnabled = false;
+                dialog.PrimaryButtonText = "正在保存…";
+                var (ok, err) = await ServerCatalog.SaveOwnedServerAsync(cookie, server.Id, name, note, addresses);
+                if (!ok)
+                {
+                    args.Cancel = true;
+                    errorText.Text = string.IsNullOrWhiteSpace(err) ? "保存失败，请稍后重试。" : err;
+                    errorText.Visibility = Visibility.Visible;
+                    return;
+                }
+                saved = true;
+            }
+            catch (Exception ex)
+            {
+                args.Cancel = true;
+                errorText.Text = "保存失败：" + ex.Message;
+                errorText.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                dialog.IsPrimaryButtonEnabled = true;
+                dialog.PrimaryButtonText = "保存";
+                deferral.Complete();
+            }
+        };
+        await dialog.ShowAsync();
+        if (!saved) return;
+
+        await ServerCatalog.RefreshAsync(force: true);
+        await RefreshOwnedServerAsync();
+        Rebuild();
+        _shell.Toast("服务器信息已保存", "名称、备注和通道已同步到官网与启动器。", ToastKind.Success);
     }
 
     /// <summary>

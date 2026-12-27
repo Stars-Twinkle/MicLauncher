@@ -55,6 +55,10 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
     private string _detailVersion = "";
     private int _communityOffset;
     private const int CommunityPageSize = 50;
+
+    /// <summary>设置 → 下载 里的社区搜索开关（每次搜索时读取，修改后立即生效）。</summary>
+    private CommunitySearchOptions CommunitySearchOptions()
+        => new(_state.Settings.CommunityFuzzySearch, _state.Settings.CommunityChineseToEnglish);
     private bool _communityHasMore;
 
     public DownloadPage()
@@ -701,7 +705,7 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
             var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
                 string.IsNullOrWhiteSpace(game) ? null : game, string.IsNullOrWhiteSpace(loader) ? null : loader,
-                0, CommunityPageSize);
+                0, CommunityPageSize, options: CommunitySearchOptions());
             // 搜索回来时用户可能已离开社区列表（原版 / 根 / 项目详情）→ 只丢弃 UI 更新，不改可见性。
             if (_section != DownloadSection.Community) return;
             _communityItems.Clear();
@@ -766,7 +770,8 @@ public sealed partial class DownloadPage : UserControl, IRefreshablePage
             var loader = (CommunityLoaderCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
             var items = await _community.SearchAsync(source, type, CommunitySearchBox.Text.Trim(),
                 string.IsNullOrWhiteSpace(_communityGameVersion) ? null : _communityGameVersion,
-                string.IsNullOrWhiteSpace(loader) ? null : loader, _communityOffset, CommunityPageSize);
+                string.IsNullOrWhiteSpace(loader) ? null : loader, _communityOffset, CommunityPageSize,
+                options: CommunitySearchOptions());
             foreach (var item in items.Where(x => _communityItems.All(y => y.Id != x.Id)))
                 _communityItems.Add(item);
             _communityOffset += items.Count;

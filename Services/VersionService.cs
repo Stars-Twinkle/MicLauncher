@@ -52,7 +52,7 @@ public sealed class ResolvedVersion
 
 public static class RuleEvaluator
 {
-    public static bool IsAllowed(IEnumerable<Rule>? rules)
+    public static bool IsAllowed(IEnumerable<Rule>? rules, IReadOnlyDictionary<string, bool>? features = null)
     {
         if (rules is null) return true;
         var list = rules.ToList();
@@ -60,13 +60,13 @@ public static class RuleEvaluator
         var allowed = false;
         foreach (var rule in list)
         {
-            if (!Matches(rule)) continue;
+            if (!Matches(rule, features)) continue;
             allowed = string.Equals(rule.Action, "allow", StringComparison.OrdinalIgnoreCase);
         }
         return allowed;
     }
 
-    private static bool Matches(Rule rule)
+    private static bool Matches(Rule rule, IReadOnlyDictionary<string, bool>? features = null)
     {
         if (rule.Os is not null)
         {
@@ -94,8 +94,10 @@ public static class RuleEvaluator
         {
             foreach (var feature in rule.Features)
             {
-                // Launch-time features such as demo mode or custom resolution are not enabled.
-                if (feature.Value) return false;
+                // 启动期 features（如 quick play、demo、custom resolution）：未显式启用的一律视为 false。
+                // 之前一律把 true 的 feature 当作不匹配，导致 1.20+ 的 --quickPlayMultiplayer 参数被过滤。
+                var enabled = features is not null && features.TryGetValue(feature.Key, out var v) && v;
+                if (feature.Value != enabled) return false;
             }
         }
 
@@ -172,13 +174,20 @@ public sealed class VersionService
                 return cached.Manifest;
         }
 
+        // piston-meta 偶发 502；launchermeta 是 Mojang 的旧清单域名（内容相同）且通常仍可用，放在首位。
+        // BMCLAPI 源先走镜像，失败再回退 Mojang 两个域名。
         var urls = source == "BMCLAPI"
             ? new[]
             {
                 "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json",
+                "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json",
                 "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
             }
-            : new[] { "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" };
+            : new[]
+            {
+                "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json",
+                "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+            };
 
         Exception? last = null;
         foreach (var url in urls)
@@ -188,6 +197,7 @@ public sealed class VersionService
                 var manifest = await HttpService.GetJsonAsync<VersionManifest>(url, ct).ConfigureAwait(false);
                 if (manifest.Versions.Count == 0) throw new InvalidOperationException("版本清单为空。");
                 lock (_manifestGate) _manifests[source] = (manifest, DateTime.UtcNow);
+                SaveManifestCache(manifest);
                 return manifest;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -197,7 +207,50 @@ public sealed class VersionService
             }
         }
 
+        // 所有在线源都失败：退回上次成功获取后写入磁盘的清单缓存（允许过期），
+        // 这样离线 / 镜像故障时仍能识别服务器版本并展开区间里的全部版本。
+        var disk = TryLoadManifestCache();
+        if (disk is not null)
+        {
+            lock (_manifestGate) _manifests[source] = (disk, DateTime.UtcNow);
+            Log.Info($"版本清单在线获取失败，已使用本地缓存（{disk.Versions.Count} 个版本）");
+            return disk;
+        }
         throw new InvalidOperationException("无法获取 Minecraft 版本清单，请检查网络或切换下载源。", last);
+    }
+
+    private static string ManifestCacheFile => Path.Combine(ConfigService.CacheDirectory, "version_manifest_v2.json");
+
+    private static void SaveManifestCache(VersionManifest manifest)
+    {
+        try
+        {
+            Directory.CreateDirectory(ConfigService.CacheDirectory);
+            var json = JsonSerializer.Serialize(manifest);
+            var tmp = ManifestCacheFile + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, ManifestCacheFile, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("写入版本清单缓存失败", ex);
+        }
+    }
+
+    private static VersionManifest? TryLoadManifestCache()
+    {
+        try
+        {
+            if (!File.Exists(ManifestCacheFile)) return null;
+            var manifest = JsonSerializer.Deserialize<VersionManifest>(
+                File.ReadAllText(ManifestCacheFile), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return manifest is { Versions.Count: > 0 } ? manifest : null;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("读取版本清单缓存失败", ex);
+            return null;
+        }
     }
 
     public async Task<VersionSummary> FindSummaryAsync(string id, CancellationToken ct = default)

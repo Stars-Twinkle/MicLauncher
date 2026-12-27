@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace MicLauncher.Models;
 
 /// <summary>服务器的一条线路（一个地址）。一个服务器可以有多个地址 / 线路。</summary>
@@ -52,6 +54,14 @@ public sealed class GameServer
     /// <summary>是否为我们内置的推荐服务器（推荐服务器不写入用户配置）。</summary>
     public bool IsRecommended { get; set; }
     public List<ServerAddress> Addresses { get; set; } = new();
+    /// <summary>服务器小图标（推荐服务器目录下发；供推荐服务器栏的服务器徽章展示）。</summary>
+    public string IconUrl { get; set; } = "";
+    /// <summary>推荐服务器当前已激活并关联账号的服主（无绑定服主时为空）。</summary>
+    public string OwnerMicid { get; set; } = "";
+    public string OwnerName { get; set; } = "";
+    public string OwnerAvatarUrl { get; set; } = "";
+    public string OwnerIconUrl { get; set; } = "";
+    [JsonIgnore] public bool HasOwner => !string.IsNullOrWhiteSpace(OwnerName);
 }
 
 /// <summary>最近游玩过的服务器（主页展示 + 「上次连接通道」）。</summary>

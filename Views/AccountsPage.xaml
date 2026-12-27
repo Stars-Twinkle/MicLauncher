@@ -81,7 +81,7 @@
                                 <PersonPicture x:Name="MlAvatar" Width="52" Height="52" Visibility="Collapsed" />
                                 <StackPanel VerticalAlignment="Center" Spacing="5">
                                     <TextBlock x:Name="MlCardTitle" Text="登录 MicLauncher 账号" FontSize="22" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="MlCardSubtitle" Text="用邮箱 + 密码登录 miclauncher.cn 账号，不打开浏览器。" FontSize="11.5" Foreground="#BFFFFFFF" TextWrapping="Wrap" MaxWidth="480" />
+                                    <TextBlock x:Name="MlCardSubtitle" Text="用邮箱 + 密码登录 miclauncher.cn 账号，不打开浏览器。" FontSize="11.5" Foreground="#BFFFFFFF" TextWrapping="Wrap" MaxWidth="480" HorizontalAlignment="Left" TextAlignment="Left" />
                                 </StackPanel>
                             </StackPanel>
                             <StackPanel Grid.Row="2" Margin="0,14,0,0" Orientation="Horizontal" Spacing="8">
@@ -216,7 +216,7 @@
                             </StackPanel>
                             <StackPanel Grid.Row="1" VerticalAlignment="Center" Spacing="6">
                                 <TextBlock Text="正版登录" FontSize="22" FontWeight="SemiBold" Foreground="White" />
-                                <TextBlock Text="通过 Microsoft OAuth 设备代码登录，自动获取 Minecraft 档案与 Xbox 联机令牌。" FontSize="11.5" Foreground="#BFFFFFFF" TextWrapping="Wrap" MaxWidth="470" />
+                                <TextBlock Text="通过 Microsoft OAuth 设备代码登录，自动获取 Minecraft 档案与 Xbox 联机令牌。" FontSize="11.5" Foreground="#BFFFFFFF" TextWrapping="Wrap" MaxWidth="470" HorizontalAlignment="Left" TextAlignment="Left" />
                             </StackPanel>
                             <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
                                 <Button x:Name="MicrosoftLoginButton" Style="{StaticResource AccentButtonStyle}" Height="36" Padding="18,0" Click="MicrosoftLogin_Click">
