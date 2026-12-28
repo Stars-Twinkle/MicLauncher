@@ -84,4 +84,4 @@
 
 ## License
 
-MIT
+[MIT + No Capture License (MITNC-1.1)](LICENSE)（源码可用许可 source-available，非 OSI 开源）。
